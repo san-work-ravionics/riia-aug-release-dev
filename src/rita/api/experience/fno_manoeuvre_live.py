@@ -23,7 +23,7 @@ from rita.auth import get_current_user
 from rita.config import get_settings
 from rita.models.user import UserModel
 from rita.repositories.kite_session_file import IST
-from rita.schemas.fno_manoeuvre_live import ManoeuvreLiveResponse
+from rita.schemas.fno_manoeuvre_live import ManoeuvreLiveAllResponse, ManoeuvreLiveResponse
 from rita.services.fno_manoeuvre_live_service import (
     REASON_KITE_ERROR,
     build_manoeuvre_live_payload,
@@ -72,3 +72,43 @@ def get_manoeuvre_live(
             available=False, reason=REASON_KITE_ERROR, message="Could not build the live view.",
             underlying=underlying, expiry_month=expiry_month, fetched_at=now.isoformat(),
         )
+
+
+@router.get("/manoeuvre/live-all", response_model=ManoeuvreLiveAllResponse)
+def get_manoeuvre_live_all(
+    months: str = Query(..., pattern=r"^(1[0-2]|[1-9])(,(1[0-2]|[1-9])){0,11}$"),
+    current_user: UserModel = Depends(get_current_user),
+    client: KiteClient = Depends(_get_client),
+) -> ManoeuvreLiveAllResponse:
+    """Every Manoeuvre tile in one Kite read: positions → NFO master → one quote for all index
+    symbols, then the pure builder per supported underlying × month. Always 200."""
+    now = datetime.now(IST)
+    symbols = get_settings().integrations.kite_index_quote_symbols
+    month_list = list(dict.fromkeys(int(m) for m in months.split(",")))
+    positions = instruments = quote = None
+    try:
+        positions = client.positions()
+        if positions.ok:
+            instruments = client.instruments_nfo()
+            quote = client.quote(list(symbols.values()))
+    except Exception as exc:
+        log.warning("manoeuvre_live_all.fetch_failed", error=type(exc).__name__)
+    views: list[ManoeuvreLiveResponse] = []
+    for und, index_symbol in symbols.items():
+        for m in month_list:
+            try:
+                if positions is None:
+                    raise RuntimeError("no positions result")
+                views.append(build_manoeuvre_live_payload(
+                    underlying=und, expiry_month=m, today=now.date(), fetched_at=now,
+                    index_symbol=index_symbol, positions=positions, instruments=instruments,
+                    quote=quote, config_lot_size=_config_lot_size(und),
+                ))
+            except Exception as exc:  # never 500 for a runtime outcome
+                log.warning("manoeuvre_live_all.build_failed", underlying=und, month=m,
+                            error=type(exc).__name__)
+                views.append(ManoeuvreLiveResponse(
+                    available=False, reason=REASON_KITE_ERROR, message="Could not build the live view.",
+                    underlying=und, expiry_month=m, fetched_at=now.isoformat(),
+                ))
+    return ManoeuvreLiveAllResponse(fetched_at=now.isoformat(), views=views)

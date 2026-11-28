@@ -475,19 +475,6 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 .man-kite-chip.warn .man-kite-chip-dot{background:var(--p02);}
 .man-kite-chip.off .man-kite-chip-dot{background:var(--t4);}
 .man-kite-chip-note{font-family:var(--fm);font-size:10px;color:var(--t3);}
-/* F46 P2: Manoeuvre live view (manoeuvre-live.js) */
-.man-live-card{margin-bottom:8px;padding:8px 12px;}
-.man-live-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;font-family:var(--fm);font-size:11px;color:var(--t2);}
-.man-live-item{display:inline-flex;flex-direction:column;gap:1px;}
-.man-live-lbl{font-size:9px;text-transform:uppercase;letter-spacing:.05em;color:var(--t3);}
-.man-live-val{font-size:13px;font-weight:600;color:var(--text);}
-.man-live-tag{font-size:9px;padding:1px 5px;border-radius:2px;border:1px solid var(--border);background:var(--surface2);color:var(--t3);margin-left:4px;}
-.man-live-msg{font-family:var(--fm);font-size:11px;color:var(--t3);}
-.man-live-stale{font-family:var(--fm);font-size:10px;color:var(--p02);}
-.man-live-notes{font-family:var(--fm);font-size:10px;color:var(--t3);margin-top:6px;}
-.man-live-groups table{width:100%;border-collapse:collapse;font-size:11px;margin-top:8px;}
-.man-live-groups td,.man-live-groups th{padding:3px 6px;text-align:right;font-family:var(--fm);}
-.man-live-groups td:first-child,.man-live-groups th:first-child{text-align:left;}
 @media(max-width:1100px){.man-group-layout{grid-template-columns:1fr;} .man-spark-panel{min-height:120px;}}
 @media(max-width:800px){.man-month-grid{grid-template-columns:repeat(3,1fr);} .man-tab-strip{flex-wrap:wrap;}}
 /* ── Equity Scenarios section ──────────────────────────────────────────── */
@@ -1037,11 +1024,6 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
       <div style="text-align:center;padding:24px;font-family:var(--fm);font-size:12px;color:var(--t3);">Loading…</div>
     </div>
 
-    <!-- F46 P2: live view from Zerodha (manoeuvre-live.js) — strip + per-group breakdown -->
-    <div class="card man-live-card">
-      <div class="man-live-strip" id="man-live-strip" aria-live="polite"><span class="man-live-msg" data-i18n="man.live_hint">Pick a month tile, then Refresh from Zerodha for live P&amp;L.</span></div>
-      <div class="man-live-groups" id="man-live-groups"></div>
-    </div>
 
     <!-- Section 2: Groups -->
     <div class="card" style="margin-bottom:8px;">
