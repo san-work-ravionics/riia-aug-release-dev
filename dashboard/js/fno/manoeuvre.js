@@ -37,19 +37,14 @@ let _manSparkCharts  = {};
 // ── F46 P2: live data (Refresh from Zerodha) ─────────────────────────────────
 // Live legs are kept HERE, not written into state.positions, so the other FnO sections
 // (Overview, Positions, R:R, Risk, expiry pills) never see Kite rows. manPositions() overlays
-// them on state.positions for every und+month tile the refresh returned. When state.positions
-// is replaced by a reload (initApp / Paper-Live toggle) the overlay is dropped.
+// them on state.positions for every und+month tile the refresh returned, and they stay until
+// the next refresh (also across initApp reloads of state.positions, which can land after the
+// automatic refresh when the page opens on Manoeuvre).
 let _manLiveByKey  = {};     // 'NIFTY|DEC' → liveLegsToRows(view) for each available view
-let _manLivePosRef = null;   // state.positions identity when the live rows were fetched
 let _manLiveBusy   = false;
-
-function _manLiveFresh() {
-  return _manLivePosRef !== null && _manLivePosRef === state.positions;
-}
 
 // Positions seen by the Manoeuvre page: DB rows, with live legs replacing each refreshed und+exp.
 function manPositions() {
-  if (!_manLiveFresh()) return state.positions;
   const keys = Object.keys(_manLiveByKey);
   if (!keys.length) return state.positions;
   const live = new Set(keys);
@@ -832,7 +827,6 @@ export async function manRefreshLive() {
     }
     if (Object.keys(byKey).length) {
       _manLiveByKey  = byKey;
-      _manLivePosRef = state.positions;
       const d = new Date(data.fetched_at);
       _manLiveNote(t('man.live_refreshed') + ' ' + (isNaN(d.getTime()) ? '' : d.toLocaleTimeString()));
     } else {
