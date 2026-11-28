@@ -463,7 +463,7 @@ def _gen(out, hashseed: str = "0", cwd=None) -> subprocess.CompletedProcess:
     env["PYTHONHASHSEED"] = hashseed
     return subprocess.run(
         [sys.executable, str(GEN), "--nifty-lot", str(LOTS["NIFTY"]), "--banknifty-lot", str(LOTS["BANKNIFTY"]),
-         "--out", str(out)], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120, check=True)
+         "--out", str(out)], cwd=cwd, env=env, capture_output=True, text=True, timeout=120, check=True)
 
 
 def test_qa_generator_twice_with_different_hash_seeds_and_cwd_is_byte_identical(tmp_path):
