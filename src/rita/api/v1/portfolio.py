@@ -14,7 +14,8 @@ GET  /api/v1/portfolio/hedge-history    Historical hedge suggestions list
 GET  /api/v1/portfolio/man-groups       Manoeuvre group list; with ?month=&und= the saved group setup
 PUT  /api/v1/portfolio/man-groups       Save group setup for one underlying + month
 POST /api/v1/portfolio/man-snapshot     Record snapshot on manoeuvre apply
-GET  /api/v1/portfolio/man-pnl-history  P&L history chart
+GET  /api/v1/portfolio/man-pnl-history  P&L history; with ?month=&und= the Manoeuvre group/total history
+PUT  /api/v1/portfolio/man-pnl-history  Record today's Manoeuvre P&L per group + month total
 GET  /api/v1/portfolio/man-daily-status Today's manoeuvre + snapshot status
 POST /api/v1/portfolio/man-daily-snapshot Record daily portfolio snapshot
 
@@ -34,8 +35,10 @@ from sqlalchemy.orm import Session
 from rita.database import get_db
 from rita.logging_config import log_event
 from rita.schemas.man_group_assignment import ManGroupsSaveRequest
+from rita.schemas.man_pnl_history import ManPnlRecordRequest
 from rita.services.fno_position_label import position_full_label
 from rita.services.man_group_service import ManGroupService
+from rita.services.man_pnl_history_service import ManPnlHistoryService
 
 log = structlog.get_logger()
 
@@ -438,13 +441,24 @@ def adjust_position_action(
         return {"status": "error", "detail": str(exc)}
 
 
-@router.get("/man-pnl-history")
-def man_pnl_history(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    """P&L history for the Manoeuvre P&L chart.
+@router.get("/man-pnl-history", response_model=None)
+def man_pnl_history(
+    month: Optional[str] = Query(default=None, max_length=8),
+    und: Optional[str] = Query(default=None, max_length=32),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]] | dict[str, Any]:
+    """P&L history.
 
-    Returns daily portfolio P&L records ordered by date ascending.
-    Returns an empty list when no data is available.
+    With ``month`` and ``und``: the Manoeuvre history of that tile from
+    ``man_pnl_history``, ``{"days": [{date, groups: [ManPnlPoint], total}]}``
+    ordered by date (read by manoeuvre.js manLoadHistory()).
+
+    Without them: daily portfolio P&L records ordered by date ascending
+    (empty list when no data is available).
     """
+    if month and und:
+        return ManPnlHistoryService(db).history(und, month).model_dump()
+
     from rita.services.portfolio_service import PortfolioService
 
     try:
@@ -463,6 +477,20 @@ def man_pnl_history(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
         ]
     except Exception:
         return []
+
+
+@router.put("/man-pnl-history")
+def record_man_pnl_history(
+    req: ManPnlRecordRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Record today's Manoeuvre P&L for one underlying + month: one point per group
+    plus the month total. A later call on the same day replaces that day's points.
+    Sent by manoeuvre.js after each Refresh from Zerodha and on Save Snapshot."""
+    ManPnlHistoryService(db).record(req)
+    log_event(log, "info", "man_pnl_history.recorded", und=req.und, month=req.month,
+              groups=len(req.groups))
+    return {"status": "ok", "date": _date.today().isoformat()}
 
 
 @router.get("/man-daily-status")
