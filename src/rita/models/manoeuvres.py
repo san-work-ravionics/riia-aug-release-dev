@@ -1,4 +1,8 @@
-"""ORM model for the manoeuvres table (manoeuvre group actions)."""
+"""ORM model for the manoeuvres table (manoeuvre group actions).
+
+``und`` (F47 Phase 1) is the underlying of the lot, derived on the server from ``lot_key``; legacy
+rows keep NULL (no back-fill).
+"""
 from sqlalchemy import Column, Date, DateTime, Float, String
 
 from rita.database import Base
@@ -13,6 +17,7 @@ class ManoeuvreModel(Base):
     month = Column(String, nullable=False)
     action = Column(String, nullable=False)
     lot_key = Column(String, nullable=False)
+    und = Column(String, nullable=True)
     from_group = Column(String, nullable=True)
     to_group = Column(String, nullable=True)
     nifty_spot = Column(Float, nullable=True)

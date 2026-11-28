@@ -80,6 +80,7 @@ from rita.models.jarvis import UserJourneyModel, JarvisSessionModel, JarvisMessa
 from rita.models.man_group_assignment import ManGroupAssignmentModel  # noqa: E402, F401 — Manoeuvre groups
 from rita.models.man_pnl_history import ManPnlHistoryModel  # noqa: E402, F401 — Manoeuvre P&L history
 from rita.models.man_closed_leg import ManClosedLegModel  # noqa: E402, F401 — Manoeuvre closed legs
+from rita.models.man_event import ManEventModel  # noqa: E402, F401 — F47 P1 Manoeuvre event history
 from rita.config import get_settings  # noqa: E402
 
 # this is the Alembic Config object, which provides

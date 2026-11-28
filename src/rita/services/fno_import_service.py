@@ -176,6 +176,8 @@ class FnoImportService:
                          parsed=result.rows_parsed, inserted=result.inserted,
                          updated=result.updated, skipped=result.skipped_duplicates,
                          rejected=result.rejected, sha=sha[:8])
+                if parsed.kind == TRADEBOOK:
+                    self._ingest_man_events(user_id, parsed)
                 return result
             except IntegrityError:
                 self._db.rollback()  # concurrent double upload: retry once in dedupe mode
@@ -187,6 +189,23 @@ class FnoImportService:
                                   "Import failed; nothing was stored for this file")
         return self._fail(user_id, name, sha, size, parsed, "import_failed",
                           "Import conflicted with a concurrent upload; please retry")
+
+    def _ingest_man_events(self, user_id: str, parsed: ParsedFile) -> None:
+        """F47 P1: after a committed tradebook import, back-fill the Manoeuvre event history.
+        Skipped for the bundled sample; a failure rolls the session back (review A6) and is
+        logged with counts only — the import result is never affected."""
+        try:
+            if self.is_sample_data(user_id):
+                return
+            from rita.services.man_event_service import ManEventService
+            ManEventService(self._db).ingest_console(user_id, parsed.period_from, parsed.period_to)
+        except Exception as e:  # noqa: BLE001 — never fail the import
+            try:
+                self._db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            log.warning("man_events.console_ingest_failed", err=type(e).__name__,
+                        rows=parsed.rows_parsed)
 
     def _fail(self, user_id: str, name: str, sha: str, size: int, parsed: Optional[ParsedFile],
               code: str, message: str, errors: Optional[list] = None) -> FileResult:
