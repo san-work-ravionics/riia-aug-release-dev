@@ -277,7 +277,7 @@ class TestJsContract:
             "console.log(JSON.stringify({ keys: b.monthKeys, candles: b.candles }));\n",
             encoding="utf-8")
         out = subprocess.run(["node", str(script), str(js), str(tmp_path / "item.json")],
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, text=True, encoding="utf-8", timeout=60)
         assert out.returncode == 0, out.stderr[-2000:]
         got = json.loads(out.stdout.strip().splitlines()[-1])
         assert got["keys"] == [c["month"] for c in item["candles"]]

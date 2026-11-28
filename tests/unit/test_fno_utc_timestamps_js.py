@@ -20,7 +20,7 @@ def _helper() -> str:
 
 
 def _run(expr: str) -> str:
-    out = subprocess.run(["node", "-e", f"{_helper()}\nconsole.log({expr})"], capture_output=True, text=True,
+    out = subprocess.run(["node", "-e", f"{_helper()}\nconsole.log({expr})"], capture_output=True, text=True, encoding="utf-8",
                          env={"TZ": "Europe/Amsterdam", "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}, check=True)
     return out.stdout.strip()
 

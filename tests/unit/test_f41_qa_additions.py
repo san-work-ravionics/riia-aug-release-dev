@@ -54,7 +54,7 @@ console.log(JSON.stringify(out));
 """
     p = jsroot / "runqa.mjs"
     p.write_text(src, encoding="utf-8")
-    r = subprocess.run(["node", str(p)], capture_output=True, text=True, timeout=60, cwd=jsroot)
+    r = subprocess.run(["node", str(p)], capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=jsroot)
     assert r.returncode == 0, r.stderr[-3000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

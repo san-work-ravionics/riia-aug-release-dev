@@ -180,7 +180,7 @@ console.log(JSON.stringify({{cards: els['greeks-all-grid'].innerHTML}}));
 """
     script = jsroot / "run41.mjs"
     script.write_text(src, encoding="utf-8")
-    out = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60, cwd=jsroot)
+    out = subprocess.run(["node", str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=jsroot)
     assert out.returncode == 0, out.stderr[-3000:]
     return json.loads(out.stdout.strip().splitlines()[-1])
 

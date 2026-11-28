@@ -31,7 +31,7 @@ def _node(workdir: Path, source: str) -> object:
     script = workdir / "run.mjs"
     script.write_text(source, encoding="utf-8")
     out = subprocess.run(
-        ["node", str(script)], capture_output=True, text=True, timeout=60, cwd=workdir
+        ["node", str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=workdir
     )
     assert out.returncode == 0, out.stderr[-3000:]
     return json.loads(out.stdout.strip().splitlines()[-1])

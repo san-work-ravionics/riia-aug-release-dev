@@ -44,8 +44,8 @@ def _src(rel: str) -> str:
 
 
 def _node(script: str) -> dict:
-    r = subprocess.run(["node", "--input-type=module", "-e", script], cwd=_JS,
-                       capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["node", "--input-type=module"], input=script, cwd=_JS,
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 
@@ -323,7 +323,7 @@ console.log(JSON.stringify({ a, b, same, sync: fx.fxRateSync('EUR', 'INR'), sync
 
 @pytest.mark.parametrize("rel", CHANGED)
 def test_node_check(rel):
-    r = subprocess.run(["node", "--check", str(_JS / rel)], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["node", "--check", str(_JS / rel)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
 
 

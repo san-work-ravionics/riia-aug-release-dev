@@ -39,7 +39,7 @@ def _keys(lang: str) -> set[str]:
 def test_js_parses_as_es_module(path, tmp_path):
     copy = tmp_path / (path.stem + ".mjs")
     copy.write_text(_read(path), encoding="utf-8")
-    r = subprocess.run(["node", "--check", str(copy)], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["node", "--check", str(copy)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
 
 

@@ -763,7 +763,7 @@ def harness(tmp_path_factory):
     (d / "fixtures.json").write_text(json.dumps({"ok": _ok()}))
     (d / "inputs.json").write_text(json.dumps(inputs))
     (d / "harness.mjs").write_text(HARNESS.read_text(encoding="utf-8"))
-    r = subprocess.run([NODE, "harness.mjs"], cwd=d, capture_output=True, text=True, timeout=600)
+    r = subprocess.run([NODE, "harness.mjs"], cwd=d, capture_output=True, text=True, encoding="utf-8", timeout=600)
     assert r.returncode == 0, r.stderr[-3000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     out["_sets"] = {n: rows for n, rows in sets}

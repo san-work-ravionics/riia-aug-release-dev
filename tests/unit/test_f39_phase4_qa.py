@@ -90,7 +90,7 @@ def test_alias_loaders_resolve_at_runtime_with_no_deleted_page(tmp_path):
         + "\n".join(f"_sectionLoaders['{k}']=_hwAlias('{v}');" for k, v in calls.items())
         + "\nfor (const k of Object.keys(_sectionLoaders)) _sectionLoaders[k]();\n"
         "console.log(JSON.stringify(seen));\n", encoding="utf-8")
-    out = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=30)
+    out = subprocess.run(["node", str(script)], capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == [_ALIASES[k] for k in _ALIASES]
 
@@ -188,7 +188,7 @@ def _run_harness(tmp_path: Path, absent: list[str], body: str) -> dict:
     shutil.copytree(_JS, dst)
     (dst / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     (dst / "run.mjs").write_text(_HARNESS + body + "\nconsole.log(JSON.stringify(out));\nprocess.exit(0);\n", encoding="utf-8")
-    r = subprocess.run(["node", "run.mjs"], capture_output=True, text=True, timeout=60, cwd=dst,
+    r = subprocess.run(["node", "run.mjs"], capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=dst,
                        env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "ABSENT_IDS": json.dumps(absent)})
     assert r.returncode == 0, r.stderr[-3000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
