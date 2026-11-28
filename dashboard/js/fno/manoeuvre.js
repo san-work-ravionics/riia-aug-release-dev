@@ -5,6 +5,8 @@ import { t } from '../shared/i18n.js';
 import { state } from './state.js';
 import { fmtPnl, pnlClass } from './utils.js';
 import { apiBase } from './api.js';
+import { fetchManoeuvreLive, liveLegsToRows, renderLiveStrip, renderLiveBreakdown } from './manoeuvre-live.js';
+import { loadKiteStatus } from './kite-session.js';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const MAN_STORE_PFX = 'rita_man_v7_';   // + und_month key e.g. rita_man_v7_NIFTY_APR
@@ -27,6 +29,29 @@ let manActiveTab     = 'anchor';
 let manPnlHistory    = [];
 let _manDrag         = null;
 let _manSparkCharts  = {};
+
+// ── F46 P2: live view state (Refresh from Zerodha) ────────────────────────────
+// Live legs are kept HERE, not written into state.positions, so the other FnO sections
+// (Overview, Positions, R:R, Risk, expiry pills) never see Kite rows (A5). manPositions()
+// overlays them on state.positions for the und+month they were fetched for. When
+// state.positions is replaced by a reload (initApp / Paper-Live toggle) the overlay is
+// dropped and the strip shows man.live_stale.
+let manLive        = null;   // { und, exp, data }  — last live response for und+exp
+let _manLiveRows   = [];     // liveLegsToRows(data) for manLive.und + manLive.exp
+let _manLivePosRef = null;   // state.positions identity when the live rows were fetched
+let _manLiveSeq    = 0;
+let _manLiveBusy   = false;
+
+function _manLiveFresh() {
+  return !!manLive && manLive.data && manLive.data.available && _manLivePosRef === state.positions;
+}
+
+// Positions seen by the Manoeuvre page: DB rows, with live legs replacing und+exp when fresh.
+function manPositions() {
+  if (!_manLiveFresh()) return state.positions;
+  const { und, exp } = manLive;
+  return state.positions.filter(p => !(p.und === und && p.exp === exp)).concat(_manLiveRows);
+}
 
 // ── NSE Expiry Logic ──────────────────────────────────────────────────────────
 const MONTH_NAMES = ['JAN','FEB','MAR','APR','MAY','JUN',
@@ -132,9 +157,12 @@ function manGroupEffective(gid) {
 
 // ── Lot Expansion ─────────────────────────────────────────────────────────────
 function manLots(p) {
-  const lotSz = MAN_LOT[p.und] || 1;
+  // F46 P2: live legs use Kite's lot size (or the whole qty as one lot when unknown);
+  // DB rows keep MAN_LOT exactly as before. lotKey format is unchanged for both.
+  const lotSz = p.live ? (p.lot_size || p.qty || 1) : (MAN_LOT[p.und] || 1);
   const nLots = Math.max(1, Math.round(p.qty / lotSz));
   const pnlPerLot = p.pnl / nLots;
+  const lotPnlExp = p.pnl_at_expiry != null ? p.pnl_at_expiry / nLots : null;
   return Array.from({ length: nLots }, (_, i) => ({
     ...p,
     lotKey:  (p.full ?? p.instrument ?? p.und) + '_L' + (i + 1),
@@ -142,6 +170,7 @@ function manLots(p) {
     nLots,
     lotSz,
     lotPnl: pnlPerLot,
+    lotPnlExp,
   }));
 }
 
@@ -159,9 +188,9 @@ function manPayoff(lot, price) {
 export function renderMonthTiles() {
   const months = manActiveMonths();
   const pnlByMonthUnd = (und, exp) =>
-    state.positions.filter(p => p.und === und && p.exp === exp).reduce((s, p) => s + p.pnl, 0);
+    manPositions().filter(p => p.und === und && p.exp === exp).reduce((s, p) => s + p.pnl, 0);
   const cntByMonthUnd = (und, exp) =>
-    state.positions.filter(p => p.und === und && p.exp === exp).length;
+    manPositions().filter(p => p.und === und && p.exp === exp).length;
 
   const tileHtml = (und, exp) => {
     const pnl    = pnlByMonthUnd(und, exp);
@@ -206,6 +235,7 @@ export async function manSelectTile(und, month) {
   renderTabStrip();
   renderActiveGroupCard();
   renderPool();
+  renderLiveSection();
 }
 
 // ── Section 2: Tab Strip + Group Cards ────────────────────────────────────────
@@ -214,7 +244,7 @@ function renderTabStrip() {
   if (!el) return;
   el.innerHTML = MAN_GROUPS.map(g => {
     const eff = manGroupEffective(g.id);
-    const allLots = state.positions.filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
+    const allLots = manPositions().filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
     const count = allLots.filter(lot => manAssign[lot.lotKey] === g.id).length;
     const isActive = g.id === manActiveTab;
     return `<button class="man-tab${isActive ? ' active' : ''}"
@@ -244,7 +274,7 @@ function renderActiveGroupCard() {
 
 // ── Group Card ────────────────────────────────────────────────────────────────
 function renderGroupCard(gid, eff) {
-  const allLots = state.positions.filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
+  const allLots = manPositions().filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
   const gLots   = allLots.filter(lot => manAssign[lot.lotKey] === gid);
   const isBull  = eff.view === 'bull';
 
@@ -277,6 +307,7 @@ function renderGroupCard(gid, eff) {
       <td class="${pnlSL  != null && pnlSL  >= 0 ? 'pos' : 'neg'} val">${pnlSL  != null ? fmtPnl(pnlSL)  : '—'}</td>
       <td class="${pnlTgt != null && pnlTgt >= 0 ? 'pos' : 'neg'} val">${pnlTgt != null ? fmtPnl(pnlTgt) : '—'}</td>
       <td class="${pnlClass(lot.lotPnl)} val">${fmtPnl(lot.lotPnl)}</td>
+      <td class="${lot.lotPnlExp != null ? pnlClass(lot.lotPnlExp) : ''} val">${lot.lotPnlExp != null ? fmtPnl(lot.lotPnlExp) : '—'}</td>
       <td style="text-align:center;padding:3px 6px;">
         <button onclick="manRemove('${lot.lotKey}')"
           style="font-family:var(--fm);font-size:10px;padding:1px 6px;border-radius:3px;
@@ -302,6 +333,9 @@ function renderGroupCard(gid, eff) {
   const totSL  = gLots.reduce((s, lot) => { const v = ((state.scenarioLevels[lot.und] || {})[eff.view] || {}).sl;     return v != null ? s + manPayoff(lot, v) : s; }, 0);
   const totTgt = gLots.reduce((s, lot) => { const v = ((state.scenarioLevels[lot.und] || {})[eff.view] || {}).target; return v != null ? s + manPayoff(lot, v) : s; }, 0);
   const totNow = gLots.reduce((s, lot) => s + lot.lotPnl, 0);
+  // F46 P2: group "At expiry" total only when every lot has a value (live legs with a spot).
+  const hasExp = gLots.length > 0 && gLots.every(lot => lot.lotPnlExp != null);
+  const totExp = hasExp ? gLots.reduce((s, lot) => s + lot.lotPnlExp, 0) : null;
 
   const dropHint = `<div class="man-empty-zone">${t('man.drop_hint')}</div>`;
   const tableSection = gLots.length ? `
@@ -316,6 +350,7 @@ function renderGroupCard(gid, eff) {
           <th class="man-th" style="color:var(--neg);background:var(--neg-bg);border-bottom-color:var(--neg-bd);position:sticky;top:0;z-index:1;">${t('man.at_sl')} ${scLabel('sl')}</th>
           <th class="man-th" style="color:var(--p01);background:var(--p01-bg);border-bottom-color:var(--p01-bd);position:sticky;top:0;z-index:1;">${t('man.at_tgt')} ${scLabel('target')}</th>
           <th class="man-th" style="position:sticky;top:0;z-index:1;">${t('man.col_pnl_now')}</th>
+          <th class="man-th" style="position:sticky;top:0;z-index:1;">${t('man.col_pnl_exp')}</th>
           <th style="background:var(--surface2);border-bottom:1px solid var(--border);width:30px;position:sticky;top:0;z-index:1;"></th>
         </tr></thead>
         <tbody>${rows}</tbody>
@@ -345,6 +380,7 @@ function renderGroupCard(gid, eff) {
               <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.at_sl')}&nbsp;<span class="${totSL >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totSL)}</span></span>
               <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.at_tgt')}&nbsp;<span class="${totTgt >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totTgt)}</span></span>
               <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.now_lbl')}&nbsp;<span class="${totNow >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totNow)}</span></span>
+              ${hasExp ? `<span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.exp_lbl')}&nbsp;<span class="${totExp >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totExp)}</span></span>` : ''}
             ` : ''}
             <button class="man-view-btn" onclick="manToggleView('${gid}')">${isBull ? t('man.bear_view_btn') : t('man.bull_view_btn')}</button>
           </div>
@@ -488,7 +524,7 @@ export async function manSaveSnapshot() {
   const notesEl = document.getElementById('man-snapshot-notes');
   const notes   = notesEl ? notesEl.value.trim() : '';
 
-  const allLots = state.positions.filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
+  const allLots = manPositions().filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
 
   const groupPayload = MAN_GROUPS.map(g => {
     const eff   = manGroupEffective(g.id);
@@ -597,7 +633,7 @@ function renderPool() {
   const el = document.getElementById('man-pool-container');
   if (!el) return;
 
-  const allLots = state.positions.filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
+  const allLots = manPositions().filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
   const poolLots = allLots.filter(lot => !manAssign[lot.lotKey]);
   const assignedCount = allLots.filter(lot => manAssign[lot.lotKey]).length;
 
@@ -721,7 +757,7 @@ export function manSaveCsv() {
   const hdr = ['Date','Month','Group','View','Instrument','Lot','Underlying','Expiry',
                 'Type','Side','Qty','Entry','@SL_PnL','@Target_PnL','PnL_Now'];
   const rowData = [];
-  const allLots = state.positions.filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
+  const allLots = manPositions().filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
   for (const g of MAN_GROUPS) {
     const eff   = manGroupEffective(g.id);
     const gLots = allLots.filter(lot => manAssign[lot.lotKey] === g.id);
@@ -758,8 +794,90 @@ export async function initManoeuvre() {
   renderTabStrip();
   renderActiveGroupCard();
   renderPool();
+  renderLiveSection();
 
   manAutoSnapshot();
+}
+
+// ── F46 P2: Refresh from Zerodha ──────────────────────────────────────────────
+// Manual, read-only. Replaces the selected und+month's rows on this page only (manPositions);
+// group assignments hold because live legs carry the same `full` (lotKey) as DB rows.
+export async function manRefreshLive() {
+  if (_manLiveBusy) return;
+  const und = manSelectedUnd;
+  const exp = manSelectedMonth;
+  const monthIdx1 = MONTH_NAMES.indexOf((exp || '').toUpperCase()) + 1;
+  if (!und || monthIdx1 < 1) { alert(t('man.alert_select_month')); return; }
+  const seq = ++_manLiveSeq;
+  _manLiveBusy = true;
+  const btn = document.getElementById('man-live-refresh-btn');
+  if (btn) { btn.disabled = true; btn.textContent = t('man.live_refreshing'); }
+  renderLiveStrip(null, { busy: true });
+  renderLiveBreakdown([]);
+  try {
+    const data = await fetchManoeuvreLive(und, monthIdx1);
+    if (seq !== _manLiveSeq) return;
+    manLive = { und, exp, data: data || { available: false, reason: 'kite_error', message: t('man.live_error') } };
+    if (data && data.available) {
+      _manLiveRows   = liveLegsToRows(data);
+      _manLivePosRef = state.positions;
+    } else {
+      _manLiveRows   = [];
+      _manLivePosRef = null;
+      if (data && (data.reason === 'token_expired' || data.reason === 'not_logged_in')) loadKiteStatus();
+    }
+  } catch (e) {
+    if (seq !== _manLiveSeq) return;
+    manLive = { und, exp, data: { available: false, reason: 'kite_error', message: t('man.live_error') } };
+    _manLiveRows   = [];
+    _manLivePosRef = null;
+  } finally {
+    _manLiveBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = t('man.live_refresh_btn'); }
+    // Re-render whatever is selected now (a tile switch mid-refresh shows the hint, not stale data).
+    renderMonthTiles();
+    renderTabStrip();
+    renderActiveGroupCard();
+    renderPool();
+    renderLiveSection();
+  }
+}
+
+// Live strip + per-group breakdown for the selected tile (A2: rows built here, where
+// MAN_GROUPS / manGroupEffective / manAssign live).
+function renderLiveSection() {
+  try {
+    if (!manLive || manLive.und !== manSelectedUnd || manLive.exp !== manSelectedMonth) {
+      renderLiveStrip(null);
+      renderLiveBreakdown([]);
+      return;
+    }
+    const data = manLive.data;
+    const stale = !!(data && data.available) && _manLivePosRef !== state.positions;
+    if (!data || !data.available || stale) {
+      renderLiveStrip(data, { stale });
+      renderLiveBreakdown([]);
+      return;
+    }
+    const lots = _manLiveRows.flatMap(manLots);
+    const lotKeys = new Set(lots.map(l => l.lotKey));
+    const hiddenAssign = Object.keys(manAssign).filter(k => !lotKeys.has(k)).length;
+    renderLiveStrip(data, { hiddenAssign });
+    const mk = (id, name, icon, ls) => ({
+      id, name, icon,
+      lots:   ls.length,
+      pnlNow: ls.reduce((s, l) => s + l.lotPnl, 0),
+      pnlExp: ls.some(l => l.lotPnlExp == null) ? null : ls.reduce((s, l) => s + l.lotPnlExp, 0),
+    });
+    const groupIds = new Set(MAN_GROUPS.map(g => g.id));
+    const rows = MAN_GROUPS.map(g =>
+      mk(g.id, manGroupEffective(g.id).name, g.icon, lots.filter(l => manAssign[l.lotKey] === g.id)));
+    rows.push(mk('unassigned', t('man.live_unassigned'), '·', lots.filter(l => !groupIds.has(manAssign[l.lotKey]))));
+    renderLiveBreakdown(rows);
+  } catch (e) {
+    renderLiveStrip({ available: false, reason: 'kite_error', message: t('man.live_error') });
+    renderLiveBreakdown([]);
+  }
 }
 
 function manAutoSnapshot() {

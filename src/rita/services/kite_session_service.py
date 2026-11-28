@@ -148,6 +148,7 @@ class KiteSessionService:
     def complete_login(self, request_token: Optional[str], status: Optional[str],
                        rita_state: Optional[str]) -> str:
         """Return one of ``RETURN_CODES``. Never raises; never logs the request_token."""
+        reason: Optional[str] = None
         try:
             if not self._nonces.consume(rita_state):
                 code = CODE_INVALID_STATE
@@ -158,10 +159,11 @@ class KiteSessionService:
             else:
                 result = self._client.exchange_request_token(request_token)
                 code = CODE_OK if result.ok else CODE_FAILED
+                reason = result.reason
         except Exception as exc:  # defensive — the callback must always redirect
             log.warning("kite.login_callback_error", error=type(exc).__name__)
             code = CODE_FAILED
-        log.info("kite.login_callback", code=code)
+        log.info("kite.login_callback", code=code, reason=reason)
         return code
 
     # ── Route C: status ───────────────────────────────────────────────────────
