@@ -1,6 +1,6 @@
 """Single source of the FnO position ``full`` label (F46 Phase 2, R3).
 
-``full`` is the key the Manoeuvre page builds ``lotKey`` from (``"<full>__<lot index>"``), so the
+``full`` is the key the Manoeuvre page builds ``lotKey`` from (``full + "_L" + <lot index>``), so the
 DB path (``/api/v1/portfolio/positions`` → ``_position_to_row``) and the Kite live path
 (``/api/v1/experience/fno/manoeuvre/live``) must produce byte-identical strings. The logic below
 was moved unchanged out of ``rita.api.v1.portfolio._position_to_row``. Pure, no I/O.
