@@ -92,7 +92,12 @@ class KiteSessionFileRepo:
         tmp = self._path.with_name(self._path.name + ".tmp")
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            try:
+                fh = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with fh:
                 fh.write(payload)
             os.replace(tmp, self._path)
         except BaseException:

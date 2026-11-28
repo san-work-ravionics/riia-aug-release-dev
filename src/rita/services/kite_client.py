@@ -247,9 +247,12 @@ class KiteClient:
 
     def quote(self, symbols: Sequence[str]) -> KiteResult:
         """GET /quote?i=EXCHANGE:SYMBOL… (validated, at most 500) → ``data`` = Kite's quote map."""
-        if isinstance(symbols, str) or not symbols:
+        try:
+            syms = [] if isinstance(symbols, str) else list(symbols or [])
+        except TypeError:
+            syms = []
+        if not syms:
             return KiteResult(reason=REASON_KITE_ERROR, message="No instrument symbols given.")
-        syms = list(symbols)
         if len(syms) > _MAX_QUOTE_SYMBOLS:
             return KiteResult(reason=REASON_KITE_ERROR,
                               message=f"Too many instrument symbols (max {_MAX_QUOTE_SYMBOLS}).")
