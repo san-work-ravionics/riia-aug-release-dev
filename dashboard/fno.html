@@ -4,6 +4,30 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <script>
+// Report uncaught browser errors to the server log (POST /api/v1/client-error → logs/client-errors.jsonl).
+// Classic script so it runs even when an ES-module import fails. Best effort, never throws.
+(function () {
+  var sent = 0;
+  function report(msg, src, line, col, stack) {
+    if (sent++ > 20) return;
+    try {
+      fetch('/api/v1/client-error', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: String(msg || '').slice(0, 1900), source: src || null,
+          lineno: line || null, colno: col || null, stack: stack ? String(stack).slice(0, 7900) : null,
+          url: location.pathname }) }).catch(function () {});
+    } catch (e) {}
+  }
+  window.addEventListener('error', function (e) {
+    report(e.message || (e.target && e.target.src ? 'resource failed: ' + e.target.src : 'error'),
+      e.filename, e.lineno, e.colno, e.error && e.error.stack);
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e.reason || {};
+    report('UnhandledRejection: ' + (r.message || r), null, null, null, r.stack);
+  });
+})();
+</script>
+<script>
 (function(){
   var p = new URLSearchParams(location.search);
   if (p.get('desktop') === '1') { sessionStorage.setItem('mobileBypass','1'); return; }

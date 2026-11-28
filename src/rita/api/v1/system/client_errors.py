@@ -23,5 +23,7 @@ async def ingest_client_error(payload: ClientErrorPayload):
               message=payload.message,
               source=payload.source,
               lineno=payload.lineno,
+              colno=payload.colno,
+              stack=(payload.stack or "")[:2000] or None,
               url=payload.url,
               trace_id=payload.trace_id)
