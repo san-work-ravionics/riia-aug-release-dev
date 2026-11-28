@@ -17,7 +17,9 @@ import pytest
 
 _ROOT = Path(__file__).resolve().parents[2]
 _PRIOR = "20261027_f44p4_jarvis_tables"
-_HEAD = "20261115_add_algo_registry"
+# The migration right after _PRIOR (its tables are _TABLES). Later migrations may sit on top of it, so the
+# tests never assume it is the head: they downgrade to _PRIOR by name and read the head from Alembic.
+_NEXT = "20261115_add_algo_registry"
 _TABLES = {"algo_registry"}
 _P4_COLS = {"reselect_year", "back_to_plan_reason", "proposal", "version", "previous_journey_id",
             "plan_year_start", "segments", "tracking", "reselections"}
@@ -50,12 +52,18 @@ def _indexes(db: Path) -> dict[str, str]:
     return {r[0]: r[1] or "" for r in _q(db, "select name, sql from sqlite_master where type='index'")}
 
 
-def test_single_head_is_p4(tmp_path):
+def _head(tmp_path) -> str:
     out = _ok(_alembic(tmp_path / "h.db", "heads"))
-    heads = [ln for ln in out.splitlines() if "(head)" in ln]
-    assert len(heads) == 1 and heads[0].startswith(_HEAD), out
+    heads = [ln.split()[0] for ln in out.splitlines() if "(head)" in ln]
+    assert len(heads) == 1, out
+    return heads[0]
+
+
+def test_single_head_is_p4(tmp_path):
+    """One head, and the P4 migration is followed directly by _NEXT in the chain."""
+    _head(tmp_path)
     hist = _ok(_alembic(tmp_path / "h.db", "history"))
-    assert f"{_PRIOR} -> {_HEAD}" in hist
+    assert f"{_PRIOR} -> {_NEXT}" in hist
 
 
 def test_fresh_db_round_trip(tmp_path):
@@ -71,12 +79,12 @@ def test_fresh_db_round_trip(tmp_path):
     assert {"ix_user_journeys_user_loc_active", "ix_jarvis_sessions_user_started",
             "ix_jarvis_messages_session_created"} <= set(idx)
 
-    _ok(_alembic(db, "downgrade", "-1"))
+    _ok(_alembic(db, "downgrade", _PRIOR))
     assert not (_TABLES & _tables(db))
     assert _q(db, "select version_num from alembic_version") == [(_PRIOR,)]
     _ok(_alembic(db, "upgrade", "head"))
     assert _TABLES <= _tables(db)
-    assert _q(db, "select version_num from alembic_version") == [(_HEAD,)]
+    assert _q(db, "select version_num from alembic_version") == [(_head(db.parent),)]
 
 
 @pytest.fixture
@@ -103,7 +111,7 @@ def test_p2_db_with_rows_round_trip(p2_db):
     before_pf = _q(db, "select * from user_portfolios") if "user_portfolios" in _tables(db) else []
     before_calls = _q(db, "select * from mcp_calls") if "mcp_calls" in _tables(db) else []
     out = _ok(_alembic(db, "upgrade", "head"))
-    assert f"Running upgrade {_PRIOR} -> {_HEAD}" in out
+    assert f"Running upgrade {_PRIOR} -> {_NEXT}" in out
     assert _TABLES <= _tables(db)
     # an old SSE row keeps its transport string
     if before_calls:
@@ -111,7 +119,7 @@ def test_p2_db_with_rows_round_trip(p2_db):
     _q(db, "insert into user_journeys (journey_id, user_id, location, currency, state, is_active, "
            "reselect_count, version, tracking, reselections, segments) "
            "values ('j1','u','europe','EUR','goal_loaded',1,0,1,'[]','[]','[]')")
-    _ok(_alembic(db, "downgrade", "-1"))
+    _ok(_alembic(db, "downgrade", _PRIOR))
     assert not (_TABLES & _tables(db))
     if before_pf:
         assert _q(db, "select * from user_portfolios") == before_pf
