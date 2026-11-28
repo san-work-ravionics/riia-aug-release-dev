@@ -431,16 +431,6 @@ function renderGroupCard(gid, eff) {
       </div>
       <!-- Month at-expiry panel (where P&L history used to be) -->
       ${renderMonthExpiryPanel()}
-    </div>
-    <!-- P&L history: one chart, this group + month total -->
-    <div class="man-hist-row">
-      <div class="man-spark-panel">
-        <div class="man-spark-title">${t('man.pnl_history')} · ${_escHtml(eff.name)} / ${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}</div>
-        <div class="man-spark-wrap"><canvas id="man-hist-chart"></canvas></div>
-        <div id="man-hist-chart-empty" class="man-spark-empty" style="display:none;">
-          ${t('man.no_history')}<br>${t('man.history_hint')}
-        </div>
-      </div>
     </div>`;
 }
 
@@ -475,11 +465,23 @@ function renderMonthExpiryPanel() {
 }
 
 // ── P&L history chart ─────────────────────────────────────────────────────────
-// One line chart under the group card with two lines: the active group's P&L and the month
-// total's P&L, over every day recorded for this und+month (each Refresh from Zerodha / Save
-// Snapshot). Days where the group had no lots leave a gap in the group line.
+// One line chart in #man-hist-container (between the month tiles and the Groups card) with two
+// lines: the active group's P&L and the month total's P&L, over every day recorded for this
+// und+month (each Refresh from Zerodha / Save Snapshot). Days where the group had no lots leave
+// a gap in the group line.
 function renderHistoryCharts(gid) {
-  const id      = 'man-hist-chart';
+  const id   = 'man-hist-chart';
+  const host = document.getElementById('man-hist-container');
+  if (!host) return;
+  destroyChart(id);
+  host.innerHTML = `
+      <div class="man-spark-panel">
+        <div class="man-spark-title">${t('man.pnl_history')} · ${_escHtml(manGroupEffective(gid).name)} / ${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}</div>
+        <div class="man-spark-wrap"><canvas id="${id}"></canvas></div>
+        <div id="${id}-empty" class="man-spark-empty" style="display:none;">
+          ${t('man.no_history')}<br>${t('man.history_hint')}
+        </div>
+      </div>`;
   const canvas  = document.getElementById(id);
   const emptyEl = document.getElementById(id + '-empty');
   if (!canvas) return;

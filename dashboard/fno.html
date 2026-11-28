@@ -453,7 +453,7 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 .man-spark-title{font-family:var(--fm);font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--t3);margin-bottom:6px;}
 .man-spark-wrap{flex:1;min-height:0;position:relative;}
 .man-spark-empty{font-family:var(--fm);font-size:11px;color:var(--t4);text-align:center;padding:20px 12px;line-height:1.6;}
-.man-hist-row{margin-top:12px;}
+.man-hist-row{margin:8px 0;}
 .man-hist-row .man-spark-wrap{flex:none;height:220px;}
 /* Pool */
 .man-pool-2col{display:grid;grid-template-columns:repeat(4,1fr);padding:8px;gap:4px;max-height:280px;overflow-y:auto;}
@@ -1026,6 +1026,8 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
       <div style="text-align:center;padding:24px;font-family:var(--fm);font-size:12px;color:var(--t3);">Loading…</div>
     </div>
 
+    <!-- P&L history: active group + month total (filled by manoeuvre.js renderHistoryCharts) -->
+    <div id="man-hist-container" class="man-hist-row"></div>
 
     <!-- Section 2: Groups -->
     <div class="card" style="margin-bottom:8px;">
