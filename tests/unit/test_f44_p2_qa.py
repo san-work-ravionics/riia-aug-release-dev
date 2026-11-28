@@ -665,7 +665,7 @@ _HEAD = "20261026_f44p2_user_portfolio_currency"
 def _alembic(dbp: Path, *args: str) -> str:
     env = {**os.environ, "DATABASE_URL": f"sqlite:///{dbp}", "RITA_ENV": "development"}
     r = subprocess.run([sys.executable, "-m", "alembic", *args], cwd=_ROOT, env=env,
-                       capture_output=True, text=True, encoding="utf-8", timeout=300)
+                       capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, (r.stdout + r.stderr)[-2000:]
     return r.stdout + r.stderr
 
