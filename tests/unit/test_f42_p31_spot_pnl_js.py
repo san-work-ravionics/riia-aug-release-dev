@@ -129,7 +129,7 @@ def test_lazy_card_fetches_once_per_filter_key(tmp_path):
         "globalThis.Chart=function(){};"
         "await import('./harness.mjs');console.log(JSON.stringify(globalThis.__t.out));")
     (tmp_path / "harness.mjs").write_text(HARNESS)
-    r = subprocess.run([NODE, "run.mjs"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([NODE, "run.mjs"], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
     out = dict(x.split(" ", 1) for x in json.loads(r.stdout.strip().splitlines()[-1]))
     assert out["closed_fetch"] == "0" and out["first_open"] == "1"

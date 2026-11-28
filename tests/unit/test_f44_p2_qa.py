@@ -368,8 +368,8 @@ def test_property_one_active_portfolio_per_user_and_location(client, db, seed):
 # ── 4. property: share math ────────────────────────────────────────────────────
 
 def _node(script: str) -> dict:
-    r = subprocess.run(["node", "--input-type=module", "-e", script], cwd=_JS,
-                       capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["node", "--input-type=module"], input=script, cwd=_JS,
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

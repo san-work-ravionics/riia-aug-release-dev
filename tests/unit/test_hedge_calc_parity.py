@@ -32,7 +32,7 @@ def _node(tmp_path: Path, script: str) -> object:
         f"import * as calc from {json.dumps(mod.as_uri())};\n{script}\n", encoding="utf-8"
     )
     out = subprocess.run(
-        ["node", str(runner)], capture_output=True, text=True, timeout=30, check=True
+        ["node", str(runner)], capture_output=True, text=True, encoding="utf-8", timeout=30, check=True
     )
     return json.loads(out.stdout)
 

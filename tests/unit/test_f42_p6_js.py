@@ -141,7 +141,7 @@ def out(tmp_path_factory) -> dict:
     (d / "js/fno/trade-analytics.js").write_text(JS)
     (d / "fixtures.json").write_text(json.dumps({"ok": _ok()}))
     (d / "harness.mjs").write_text(HARNESS.read_text(encoding="utf-8"))
-    r = subprocess.run([NODE, "harness.mjs"], cwd=d, capture_output=True, text=True, timeout=120)
+    r = subprocess.run([NODE, "harness.mjs"], cwd=d, capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert r.returncode == 0, r.stderr[-3000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not i
 
 @pytest.fixture(scope="module")
 def out() -> dict:
-    r = subprocess.run(["node", str(HARNESS), str(ROOT)], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["node", str(HARNESS), str(ROOT)], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])
 

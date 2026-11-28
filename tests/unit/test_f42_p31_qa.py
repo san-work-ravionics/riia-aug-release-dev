@@ -965,7 +965,7 @@ def test_hostile_server_strings_are_escaped_in_every_rendered_fragment(tmp_path)
         "globalThis.Chart=function(){};"
         "await import('./harness.mjs');")
     (tmp_path / "harness.mjs").write_text(_HOSTILE)
-    r = subprocess.run([_NODE, "run.mjs"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([_NODE, "run.mjs"], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["els"].get("ta-an-spotpnl-obs") and out["els"].get("ta-an-spotpnl-rules")

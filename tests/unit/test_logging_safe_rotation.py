@@ -23,6 +23,13 @@ def _handler(tmp_path, **kw):
     return h
 
 
+def _seed(log: logging.Logger, rename) -> None:
+    """Write a short first record. Python ≥3.12.3 never rolls over an EMPTY file (gh-116263), so
+    without this the first long record would not attempt a rollover on newer Pythons (CI runs 3.11)."""
+    log.info("seed")
+    assert rename.calls == 0
+
+
 def _logger(name: str, handler: logging.Handler) -> logging.Logger:
     log = logging.getLogger(name)
     log.handlers = [handler]
@@ -72,6 +79,7 @@ def test_failed_rollover_is_retried_only_after_the_back_off(tmp_path, monkeypatc
     monkeypatch.setattr(lc, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
     h = _handler(tmp_path)
     log = _logger("t.rotation.backoff", h)
+    _seed(log, rename)
     log.info("%s-a", _LINE)                                          # longer than maxBytes → one rollover attempt
     assert rename.calls == 1
     for i in range(10):                                              # inside the back-off: no further attempts
@@ -105,6 +113,7 @@ def test_a_later_rollover_works_after_an_earlier_one_was_blocked(tmp_path, monke
     monkeypatch.setattr(lc, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
     h = _handler(tmp_path)
     log = _logger("t.rotation.recover", h)
+    _seed(log, rename)
     log.info("%s-a", _LINE)                                          # rollover attempt, blocked
     log.info("%s-b", _LINE)                                          # inside the back-off: written, no attempt
     assert rename.calls == 1
