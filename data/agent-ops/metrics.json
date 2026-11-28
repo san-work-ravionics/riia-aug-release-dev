@@ -1,104 +1,98 @@
 {
-  "generated_at": "2026-11-24T11:44:17",
-  "total_runs": 44,
+  "generated_at": "2026-11-28T14:47:19",
+  "total_runs": 29,
   "status_counts": {
-    "pass_with_warnings": 21,
-    "pass": 23
+    "pass_with_warnings": 16,
+    "pass": 13
   },
   "app_counts": {
     "rl": 2,
-    "rita": 16,
-    "ops": 3,
-    "fno": 17,
-    "core": 3,
-    "ds": 3
+    "rita": 8,
+    "ops": 1,
+    "fno": 18
   },
-  "total_estimated_tokens": 10949200,
-  "total_actual_tokens": 12961159,
-  "total_duration_minutes": 4567,
-  "avg_duration_minutes": 103.8,
+  "total_estimated_tokens": 8558800,
+  "total_actual_tokens": 9485906,
+  "total_duration_minutes": 2914,
+  "avg_duration_minutes": 100.5,
   "per_agent": {
     "pm": {
-      "runs": 28,
+      "runs": 21,
       "avg_adherence": 1.0,
-      "total_estimated_tokens": 880000,
-      "total_actual_tokens": 707433,
-      "token_overrun_ratio": 0.8,
+      "total_estimated_tokens": 670000,
+      "total_actual_tokens": 568918,
+      "token_overrun_ratio": 0.85,
       "top_failure_modes": {}
     },
     "architect": {
-      "runs": 29,
-      "avg_adherence": 0.993,
-      "total_estimated_tokens": 830000,
-      "total_actual_tokens": 994062,
-      "token_overrun_ratio": 1.2,
+      "runs": 21,
+      "avg_adherence": 1.0,
+      "total_estimated_tokens": 590000,
+      "total_actual_tokens": 726341,
+      "token_overrun_ratio": 1.23,
       "top_failure_modes": {
-        "design 1 rule-based (rejected by user: 'Its a model based approach not a rule based approach')": 1,
-        "paths-correction-needed-riia-jun-to-aug": 1,
-        "data_source_assumption_incorrect_corrected_by_orchestrator": 1
+        "unrequested_ui": 1
       }
     },
     "design_reviewer": {
-      "runs": 28,
+      "runs": 21,
       "avg_adherence": 1.0,
-      "total_estimated_tokens": 744000,
-      "total_actual_tokens": 751250,
+      "total_estimated_tokens": 564000,
+      "total_actual_tokens": 570504,
       "token_overrun_ratio": 1.01,
       "top_failure_modes": {
-        "DR-001": 1,
-        "DR-004-frozen-repo-paths-pass1": 1
+        "DR-001": 1
       }
     },
     "engineer": {
-      "runs": 41,
-      "avg_adherence": 0.972,
-      "total_estimated_tokens": 3809000,
-      "total_actual_tokens": 2772700,
-      "token_overrun_ratio": 0.73,
+      "runs": 28,
+      "avg_adherence": 0.977,
+      "total_estimated_tokens": 3263000,
+      "total_actual_tokens": 1895871,
+      "token_overrun_ratio": 0.58,
       "top_failure_modes": {
         "FC-LINT: unused import shipped, caught by CI ruff gate": 1,
         "FC-COV: new 538-line module shipped without coverage omit entry": 1,
-        "No worktree isolation \u2014 committed directly to master (retrospective audit)": 1,
+        "No worktree isolation \u00e2\u20ac\u201d committed directly to master (retrospective audit)": 1,
         "Confluence update scripts not idempotent (HTML-comment marker stripped on save) -> duplicate v1.2.30 section appended once, removed same session, scripts fixed": 1,
         "Kite callback access token discarded (masked print, per-request service) -> one extra request_token round trip": 1
       }
     },
     "code_reviewer": {
-      "runs": 26,
-      "avg_adherence": 0.99,
-      "total_estimated_tokens": 1556000,
-      "total_actual_tokens": 1698659,
-      "token_overrun_ratio": 1.09,
+      "runs": 19,
+      "avg_adherence": 0.987,
+      "total_estimated_tokens": 1136000,
+      "total_actual_tokens": 1054151,
+      "token_overrun_ratio": 0.93,
       "top_failure_modes": {
-        "CR-WORKTREE-FALSE-POSITIVE: spec blocking findings overridden \u2014 specs confirmed present in worktree branch": 1,
-        "CR-004": 1
+        "CR-WORKTREE-FALSE-POSITIVE: spec blocking findings overridden \u00e2\u20ac\u201d specs confirmed present in worktree branch": 1
       }
     },
     "qa": {
-      "runs": 27,
-      "avg_adherence": 0.972,
-      "total_estimated_tokens": 1825000,
-      "total_actual_tokens": 2126714,
-      "token_overrun_ratio": 1.17,
+      "runs": 19,
+      "avg_adherence": 0.974,
+      "total_estimated_tokens": 1375000,
+      "total_actual_tokens": 1358469,
+      "token_overrun_ratio": 0.99,
       "top_failure_modes": {
         "FC-004": 2,
-        "No unit tests \u2014 no RITA backend code to test (external middleware)": 1
+        "No unit tests \u00e2\u20ac\u201d no RITA backend code to test (external middleware)": 1
       }
     },
     "techwriter": {
-      "runs": 26,
-      "avg_adherence": 0.886,
-      "total_estimated_tokens": 1290000,
-      "total_actual_tokens": 1305386,
-      "token_overrun_ratio": 1.01,
+      "runs": 19,
+      "avg_adherence": 0.844,
+      "total_estimated_tokens": 960000,
+      "total_actual_tokens": 706697,
+      "token_overrun_ratio": 0.74,
       "top_failure_modes": {
         "Confluence key not present in aug workspace": 1
       }
     },
     "ops": {
-      "runs": 4,
+      "runs": 1,
       "avg_adherence": 1.0,
-      "total_estimated_tokens": 15200,
+      "total_estimated_tokens": 800,
       "total_actual_tokens": 0,
       "token_overrun_ratio": 0.0,
       "top_failure_modes": {}
