@@ -432,19 +432,12 @@ function renderGroupCard(gid, eff) {
       <!-- Month at-expiry panel (where P&L history used to be) -->
       ${renderMonthExpiryPanel()}
     </div>
-    <!-- P&L history row: this group + month total -->
+    <!-- P&L history: one chart, this group + month total -->
     <div class="man-hist-row">
       <div class="man-spark-panel">
-        <div class="man-spark-title">${_escHtml(eff.name)} · ${t('man.pnl_history')}</div>
-        <div class="man-spark-wrap"><canvas id="man-hist-group"></canvas></div>
-        <div id="man-hist-group-empty" class="man-spark-empty" style="display:none;">
-          ${t('man.no_history')}<br>${t('man.history_hint')}
-        </div>
-      </div>
-      <div class="man-spark-panel">
-        <div class="man-spark-title">${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth} · ${t('man.pnl_history')}</div>
-        <div class="man-spark-wrap"><canvas id="man-hist-total"></canvas></div>
-        <div id="man-hist-total-empty" class="man-spark-empty" style="display:none;">
+        <div class="man-spark-title">${t('man.pnl_history')} · ${_escHtml(eff.name)} / ${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}</div>
+        <div class="man-spark-wrap"><canvas id="man-hist-chart"></canvas></div>
+        <div id="man-hist-chart-empty" class="man-spark-empty" style="display:none;">
           ${t('man.no_history')}<br>${t('man.history_hint')}
         </div>
       </div>
@@ -481,25 +474,18 @@ function renderMonthExpiryPanel() {
       </div>`;
 }
 
-// ── P&L history charts ────────────────────────────────────────────────────────
-// Two line charts under the group card: the active group and the month total, over every
-// day recorded for this und+month (recorded on each Refresh from Zerodha / Save Snapshot).
+// ── P&L history chart ─────────────────────────────────────────────────────────
+// One line chart under the group card with two lines: the active group's P&L and the month
+// total's P&L, over every day recorded for this und+month (each Refresh from Zerodha / Save
+// Snapshot). Days where the group had no lots leave a gap in the group line.
 function renderHistoryCharts(gid) {
-  const groupPts = manPnlHistory
-    .map(day => ({ date: day.date, p: (day.groups || []).find(x => x.id === gid) }))
-    .filter(x => x.p && x.p.lot_count);
-  const totalPts = manPnlHistory
-    .map(day => ({ date: day.date, p: day.total }))
-    .filter(x => x.p);
-  _renderHistChart('man-hist-group', groupPts, true);
-  _renderHistChart('man-hist-total', totalPts, false);
-}
-
-function _renderHistChart(id, pts, withLevels) {
+  const id      = 'man-hist-chart';
   const canvas  = document.getElementById(id);
   const emptyEl = document.getElementById(id + '-empty');
   if (!canvas) return;
-  if (!pts.length) {
+
+  const days = manPnlHistory.filter(day => day.total);
+  if (!days.length) {
     destroyChart(id);
     canvas.style.display = 'none';
     if (emptyEl) emptyEl.style.display = 'block';
@@ -508,34 +494,41 @@ function _renderHistChart(id, pts, withLevels) {
   canvas.style.display = 'block';
   if (emptyEl) emptyEl.style.display = 'none';
 
-  const cssVar = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-  const line = (label, key, color, dashed) => ({
-    label,
-    data: pts.map(x => x.p[key] ?? null),
-    borderColor: color,
-    backgroundColor: dashed ? undefined : color + '22',
-    borderWidth: dashed ? 1.5 : 2,
-    borderDash: dashed ? [4, 3] : undefined,
-    tension: 0.35,
-    fill: !dashed,
-    spanGaps: true,
-    pointRadius: dashed ? 2 : 3,
-    pointHoverRadius: dashed ? 4 : 5,
+  const groupPnl = days.map(day => {
+    const g = (day.groups || []).find(x => x.id === gid);
+    return g && g.lot_count ? g.pnl_now : null;
   });
-  const has = key => pts.some(x => x.p[key] != null);
+  const totalPnl = days.map(day => day.total.pnl_now);
+  const groupName = manGroupEffective(gid).name;
 
-  const datasets = [line(t('man.col_pnl_now'), 'pnl_now', cssVar('--p02'), false)];
-  if (has('pnl_at_expiry')) datasets.push(line(t('man.exp_lbl'), 'pnl_at_expiry', cssVar('--p04'), true));
-  if (withLevels && has('sl_pnl'))     datasets.push(line(t('man.at_sl'), 'sl_pnl', cssVar('--neg'), true));
-  if (withLevels && has('target_pnl')) datasets.push(line(t('man.at_target'), 'target_pnl', cssVar('--pos'), true));
+  const cssVar = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const line = (label, data, color) => ({
+    label,
+    data,
+    borderColor: color,
+    backgroundColor: color,
+    borderWidth: 2,
+    tension: 0.35,
+    fill: false,
+    spanGaps: true,
+    pointRadius: 3,
+    pointHoverRadius: 5,
+  });
 
   mkChart(id, {
     type: 'line',
-    data: { labels: pts.map(x => x.date), datasets },
+    data: {
+      labels: days.map(day => day.date),
+      datasets: [
+        line(groupName, groupPnl, cssVar('--p02')),
+        line(`${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}`, totalPnl, cssVar('--p04')),
+      ],
+    },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       animation: { duration: 300 },
+      interaction: { mode: 'index', intersect: false },
       plugins: {
         legend: {
           display: true,
