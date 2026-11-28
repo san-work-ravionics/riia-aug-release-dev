@@ -1039,7 +1039,10 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 
     <!-- F46 P2: live view from Zerodha (manoeuvre-live.js) — strip + per-group breakdown -->
     <div class="card man-live-card">
-      <div class="man-live-strip" id="man-live-strip" aria-live="polite"><span class="man-live-msg" data-i18n="man.live_hint">Pick a month tile, then Refresh from Zerodha for live P&amp;L.</span></div>
+      <div style="display:flex;align-items:flex-start;gap:12px;">
+      <button class="man-snapshot-btn" id="man-live-refresh-btn" onclick="manRefreshLive()" style="flex-shrink:0;" data-i18n="man.live_refresh_btn">⟳ Refresh from Zerodha</button>
+      <div class="man-live-strip" id="man-live-strip" aria-live="polite" style="flex:1;min-width:0;"><span class="man-live-msg" data-i18n="man.live_hint">Pick a month tile, then Refresh from Zerodha for live P&amp;L.</span></div>
+      </div>
       <div class="man-live-groups" id="man-live-groups"></div>
     </div>
 
@@ -1049,7 +1052,6 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
       <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1.5px solid var(--border);flex-wrap:wrap;">
         <span class="card-title" style="margin:0;flex-shrink:0;">Groups</span>
         <div class="man-tab-strip" id="man-tab-strip" style="flex:1;border-bottom:none;margin:0;padding:0;min-width:0;"></div>
-        <button class="man-csv-btn" id="man-live-refresh-btn" onclick="manRefreshLive()" style="flex-shrink:0;" data-i18n="man.live_refresh_btn">⟳ Refresh from Zerodha</button>
         <button class="man-csv-btn" onclick="manSaveCsv()" style="flex-shrink:0;">⬇ Export CSV</button>
         <input id="man-snapshot-notes" type="text" placeholder="Session note (optional)…" maxlength="200"
           style="flex:0 1 200px;min-width:80px;font-family:var(--fm);font-size:11px;padding:3px 8px;

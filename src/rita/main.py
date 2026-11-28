@@ -483,8 +483,20 @@ instrument_app(app)
 
 # -- Static files: dashboard UI (must be last — catch-all) --------------------
 _dashboard_dir = Path(__file__).parent.parent.parent / "dashboard"
+
+
+class _RevalidatingStaticFiles(StaticFiles):
+    """Dashboard files with ``Cache-Control: no-cache``: the browser revalidates every load
+    (cheap 304 via ETag) so a release never leaves a tab running stale ES modules."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 if _dashboard_dir.exists():
-    app.mount("/dashboard", StaticFiles(directory=_dashboard_dir, html=True), name="dashboard")
+    app.mount("/dashboard", _RevalidatingStaticFiles(directory=_dashboard_dir, html=True), name="dashboard")
 
 _agent_ops_dir = Path(__file__).parent.parent.parent / "data" / "agent-ops"
 if _agent_ops_dir.exists():
