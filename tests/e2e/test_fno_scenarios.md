@@ -18,7 +18,7 @@
 | UC-F06 | Hedge Radar | `test_fno_hedge_history` | `GET /api/v1/portfolio/hedge-history` | 200 + list |
 | UC-F07 | Hedge History | `test_fno_hedge_history_list` | `GET /api/v1/portfolio/hedge-history` | 200 + list |
 | UC-F08 | Manoeuvre | `test_fno_manoeuvre_groups` | `GET /api/v1/portfolio/man-groups` | 200 + list |
-| UC-F08 | Manoeuvre | `test_fno_manoeuvre_snapshot` | `POST /api/v1/portfolio/man-snapshot` | 200/201/422 |
+| UC-F08 | Manoeuvre | `test_fno_manoeuvre_closed_legs` | `GET /api/v1/portfolio/man-closed-legs?month=JAN&und=NIFTY` | 200, `legs` list |
 | UC-F08 | Manoeuvre | `test_fno_manoeuvre_pnl_history` | `GET /api/v1/portfolio/man-pnl-history` | 200 + list |
 
 ---
@@ -34,7 +34,7 @@
 | UC-F05 | Risk-Reward | FAIL | `/api/v1/portfolio/price-history` not implemented |
 | UC-F06 | Hedge Radar | FAIL | `/api/v1/portfolio/hedge-history` not implemented |
 | UC-F07 | Hedge History | FAIL | `/api/v1/portfolio/hedge-history` not implemented |
-| UC-F08 | Manoeuvre | FAIL | `/api/v1/portfolio/man-groups`, `man-snapshot`, `man-pnl-history` not implemented |
+| UC-F08 | Manoeuvre | FAIL | `/api/v1/portfolio/man-groups`, `man-closed-legs`, `man-pnl-history` not implemented (historical prediction) |
 
 **Predicted: ~4 pass, ~7 fail**
 

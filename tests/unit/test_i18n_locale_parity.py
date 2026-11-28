@@ -144,7 +144,6 @@ class TestPhase2KeysPresent:
         # Hedge
         # Manoeuvre
         "man.pool_title",
-        "man.save_snapshot_btn",
         # Payoff
         "payoff.break_even",
         "payoff.nifty_level",

@@ -22,6 +22,7 @@ from datetime import date, datetime
 from typing import Any, Optional
 
 from rita.schemas.fno_manoeuvre_live import (
+    ManoeuvreLiveClosedLeg,
     ManoeuvreLiveLeg,
     ManoeuvreLiveResponse,
     ManoeuvreLiveTotals,
@@ -236,12 +237,22 @@ def build_manoeuvre_live_payload(
 
     merged = {ts: _merge_rows(rs) for ts, rs in grouped.items()}
 
-    # ── Closed today (q = 0 after merge) → booked ──
+    # ── Closed today (q = 0 after merge) → booked + listed (the page stores them per group) ──
     booked = 0.0
     closed = 0
+    closed_legs: list[ManoeuvreLiveClosedLeg] = []
     for ts, mg in merged.items():
         if mg["q"] == 0:
             closed += 1
+            md = meta[ts]
+            closed_legs.append(ManoeuvreLiveClosedLeg(
+                instrument=ts,
+                full=position_full_label(und, md["type"] if md["type"] != "FUT" else None,
+                                         md["strike"], exp),
+                und=und, exp=exp, type=md["type"], strike=md["strike"], pnl=mg["pnl"],
+                product=mg["product"],
+                expiry_date=md["expiry"].isoformat() if md["expiry"] else "",
+            ))
             if mg["pnl"] is None:
                 notes.append(f"{ts}: Kite gave no P&L for this closed leg; left out of booked today.")
             else:
@@ -351,5 +362,6 @@ def build_manoeuvre_live_payload(
     return _base(
         und, expiry_month, fetched_at, available=True, expiry_ym=ym, exp=exp,
         expiry_date=expiry_date.isoformat() if expiry_date else None, dte=dte,
-        legs=legs, totals=totals, notes=notes, **spot_info,
+        legs=legs, closed_legs=sorted(closed_legs, key=lambda c: c.instrument), totals=totals,
+        notes=notes, **spot_info,
     )

@@ -178,8 +178,10 @@ function manPayoff(lot, price) {
 // ── Section 1: Month Tiles ────────────────────────────────────────────────────
 export function renderMonthTiles() {
   const months = manActiveMonths();
-  const pnlByMonthUnd = (und, exp) =>
-    manNowSum(manPositions().filter(p => p.und === und && p.exp === exp).map(p => p.pnl));
+  const pnlByMonthUnd = (und, exp) => {
+    const open = manPositions().filter(p => p.und === und && p.exp === exp);
+    return manWithClosed(open, manClosedFor(und, exp), manNowSum(open.map(p => p.pnl)));
+  };
   const cntByMonthUnd = (und, exp) =>
     manPositions().filter(p => p.und === und && p.exp === exp).length;
 
@@ -187,7 +189,7 @@ export function renderMonthTiles() {
     const pnl    = pnlByMonthUnd(und, exp);
     const cnt    = cntByMonthUnd(und, exp);
     const isSelected = exp === manSelectedMonth && und === manSelectedUnd;
-    const isEmpty    = cnt === 0;
+    const isEmpty    = cnt === 0 && !manClosedFor(und, exp).length;
     const undLabel   = und === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY';
     const undColor   = und === 'NIFTY' ? 'var(--p02)' : 'var(--p04)';
     return `
@@ -222,7 +224,7 @@ export async function manSelectTile(und, month) {
   manSelectedMonth = month;
   manSelectedUnd   = und;
   await manLoad(month);
-  await manLoadHistory(month);
+  await Promise.all([manLoadHistory(month), manLoadClosed(und, month)]);
   renderMonthTiles();
   renderTabStrip();
   renderActiveGroupCard();
@@ -272,54 +274,125 @@ function manSumExp(lots) {
     : null;
 }
 
-function manTileTotals(und, month, setup) {
+// ── Closed legs (exited legs kept against their group) ────────────────────────
+// Kite lists a closed leg (net qty 0, realised pnl) only until the next trading day, so every
+// refresh stores today's closed legs per group (PUT /man-closed-legs). A group's P&L is then its
+// open legs (Kite) + the realised P&L of its closed legs, continuous across manoeuvres
+// (e.g. future + sold call → call exited and rolled down: future + new call + old call realised).
+let _manClosedByKey = {};    // 'UND|MON' → stored closed legs of that tile (GET /man-closed-legs)
+
+function manClosedFor(und, month) { return _manClosedByKey[und + '|' + month] || []; }
+const manRealised = legs => legs.reduce((s, c) => s + (c.realised_pnl || 0), 0);
+const manClosedLots = legs => legs.reduce((s, c) => s + (c.lot_count || 0), 0);
+// Open-leg sum + realised; an unknown open sum stays unknown (C2), no closed legs → unchanged.
+function manAddRealised(v, legs) { return legs.length && v != null ? v + manRealised(legs) : v; }
+
+async function manLoadClosed(und, month) {
+  try {
+    const res = await fetch(apiBase() + `/api/v1/portfolio/man-closed-legs?month=${month}&und=${und}`);
+    const d = res.ok ? await res.json() : {};
+    _manClosedByKey[und + '|' + month] = Array.isArray(d.legs) ? d.legs : [];
+  } catch (e) { /* keep what we had */ }
+}
+
+// Today's closed legs of one tile → one row per group the lots were in, found through the saved
+// assignment keys (full_L1, full_L2, …); the realised P&L is shared by lot count. No assigned lot →
+// the pool (group_id null). A leg Kite sent without a P&L is skipped (fine-tune from order history).
+function manClosedRows(closedLegs, setup) {
+  const out = [];
+  for (const c of closedLegs || []) {
+    if (c.pnl == null) continue;
+    const keys = Object.keys(setup.assign).filter(k => k.startsWith(c.full + '_L'));
+    if (!keys.length) {
+      out.push({ instrument: c.instrument, full: c.full, group_id: null, lot_count: 1, realised_pnl: c.pnl });
+      continue;
+    }
+    const byGroup = {};
+    for (const k of keys) byGroup[setup.assign[k]] = (byGroup[setup.assign[k]] || 0) + 1;
+    for (const [gid, n] of Object.entries(byGroup)) {
+      out.push({ instrument: c.instrument, full: c.full, group_id: gid, lot_count: n,
+                 realised_pnl: Math.round((c.pnl * n / keys.length) * 100) / 100 });
+    }
+  }
+  return out;
+}
+
+async function manRecordClosed(und, month, rows) {
+  const res = await fetch(apiBase() + '/api/v1/portfolio/man-closed-legs', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ month, und, legs: rows }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+}
+
+// Open lots + closed legs. At expiry of a closed leg = its realised P&L (fixed); a group with only
+// closed legs shows their realised P&L everywhere.
+function manWithClosed(lots, closed, openValue) {
+  if (lots.length) return manAddRealised(openValue, closed);
+  return closed.length ? manRealised(closed) : null;
+}
+
+function manTileTotals(und, month, setup, closed = manClosedFor(und, month)) {
   const allLots = manPositions().filter(p => p.exp === month && p.und === und).flatMap(manLots);
   const groups = MAN_GROUPS.map(g => {
     const eff   = manGroupEffective(g.id, setup.groupState);
     const gLots = allLots.filter(lot => setup.assign[lot.lotKey] === g.id);
+    const cl    = closed.filter(c => c.group_id === g.id);
     const lvl   = key => lot => ((state.scenarioLevels[lot.und] || {})[eff.view] || {})[key];
     const sumAt = key => {
       const withLvl = gLots.filter(lot => lvl(key)(lot) != null);
-      return withLvl.length ? withLvl.reduce((s, lot) => s + manPayoff(lot, lvl(key)(lot)), 0) : null;
+      const open = withLvl.length ? withLvl.reduce((s, lot) => s + manPayoff(lot, lvl(key)(lot)), 0) : null;
+      return open == null ? (gLots.length || !cl.length ? null : manRealised(cl)) : open + manRealised(cl);
     };
     return {
       id:            g.id,
       name:          eff.name,
-      pnl_now:       manNowSum(gLots.map(lot => lot.lotPnl)),
-      pnl_at_expiry: manSumExp(gLots),
+      pnl_now:       gLots.length || cl.length ? manWithClosed(gLots, cl, manNowSum(gLots.map(lot => lot.lotPnl))) : 0,
+      pnl_at_expiry: manWithClosed(gLots, cl, manSumExp(gLots)),
       sl_pnl:        sumAt('sl'),
       target_pnl:    sumAt('target'),
       lot_count:     gLots.length,
+      closed_count:  manClosedLots(cl),
     };
   });
   const total = {
     id:            'total',
     name:          null,
-    pnl_now:       manNowSum(allLots.map(lot => lot.lotPnl)),
-    pnl_at_expiry: manSumExp(allLots),
+    pnl_now:       manWithClosed(allLots, closed, manNowSum(allLots.map(lot => lot.lotPnl))),
+    pnl_at_expiry: manWithClosed(allLots, closed, manSumExp(allLots)),
     sl_pnl:        null,
     target_pnl:    null,
     lot_count:     allLots.length,
+    closed_count:  manClosedLots(closed),
   };
-  const pooled = allLots.filter(lot => !MAN_GROUPS.some(g => g.id === setup.assign[lot.lotKey]));
-  return { groups, total, pool: { pnl_now: manNowSum(pooled.map(lot => lot.lotPnl)),
-                                  pnl_at_expiry: manSumExp(pooled), lot_count: pooled.length } };
+  const isGroup = gid => MAN_GROUPS.some(g => g.id === gid);
+  const pooled  = allLots.filter(lot => !isGroup(setup.assign[lot.lotKey]));
+  const poolCl  = closed.filter(c => !isGroup(c.group_id));
+  return { groups, total, pool: {
+    pnl_now:       manWithClosed(pooled, poolCl, manNowSum(pooled.map(lot => lot.lotPnl))),
+    pnl_at_expiry: manWithClosed(pooled, poolCl, manSumExp(pooled)),
+    lot_count:     pooled.length,
+    closed_count:  manClosedLots(poolCl),
+  } };
 }
 
 // Record today's point (per group + tile total) for one und+month. Same-day calls replace it.
-async function manRecordHistory(und, month, setup, notes) {
+async function manRecordHistory(und, month, setup) {
   const { groups, total } = manTileTotals(und, month, setup);
-  if (!total.lot_count) return false;
+  if (!total.lot_count && !total.closed_count) return false;
   // C2: a tile whose total is unknown records nothing today; groups with an unknown P&L are left out.
   if (total.pnl_now == null) throw new Error(t('man.history_missing_pnl'));
   const round = v => (v == null ? null : Math.round(v));
-  const pt = p => ({ ...p, pnl_now: round(p.pnl_now), pnl_at_expiry: round(p.pnl_at_expiry),
+  // lot_count in history = open + closed lots, so a group made only of closed legs still plots
+  const pt = ({ closed_count, ...p }) => ({ ...p, lot_count: p.lot_count + (closed_count || 0),
+                     pnl_now: round(p.pnl_now), pnl_at_expiry: round(p.pnl_at_expiry),
                      sl_pnl: round(p.sl_pnl), target_pnl: round(p.target_pnl) });
   const res = await fetch(apiBase() + '/api/v1/portfolio/man-pnl-history', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ month, und, groups: groups.filter(g => g.pnl_now != null).map(pt),
-                           total: pt(total), notes: notes || null }),
+                           total: pt(total), notes: null }),
   });
   if (!res.ok) throw new Error(await res.text());
   return true;
@@ -329,6 +402,7 @@ async function manRecordHistory(und, month, setup, notes) {
 function renderGroupCard(gid, eff) {
   const allLots = manPositions().filter(p => p.exp === manSelectedMonth && p.und === manSelectedUnd).flatMap(manLots);
   const gLots   = allLots.filter(lot => manAssign[lot.lotKey] === gid);
+  const closedG = manClosedFor(manSelectedUnd, manSelectedMonth).filter(c => c.group_id === gid);
   const isBull  = eff.view === 'bull';
 
   const rows = gLots.map(lot => {
@@ -368,7 +442,24 @@ function renderGroupCard(gid, eff) {
           title="Return to pool">↩</button>
       </td>
     </tr>`;
-  }).join('');
+  }).join('') + closedG.map(c => `<tr style="opacity:.6;" title="${_escHtml(t('man.closed_title'))}">
+      <td style="white-space:nowrap;">
+        <span style="font-family:var(--fm);font-size:9px;font-weight:700;padding:1px 4px;border-radius:2px;
+                     background:var(--surface2);border:1px solid var(--border);color:var(--t3);margin-right:3px;">
+          ${t('man.closed_lbl')} ${_escHtml(c.closed_on)}
+        </span>
+        <span style="font-family:var(--fm);font-size:11px;font-weight:500;">${_escHtml(c.full)}</span>
+      </td>
+      <td><span class="exp-badge ${manSelectedMonth.toLowerCase()}">${manSelectedMonth}</span></td>
+      <td>—</td>
+      <td class="val">${c.lot_count}</td>
+      <td class="val">—</td>
+      <td class="${manPnlCls(c.realised_pnl)} val">${manPnlCell(c.realised_pnl)}</td>
+      <td class="${manPnlCls(c.realised_pnl)} val">${manPnlCell(c.realised_pnl)}</td>
+      <td class="${manPnlCls(c.realised_pnl)} val">${manPnlCell(c.realised_pnl)}</td>
+      <td class="${manPnlCls(c.realised_pnl)} val">${manPnlCell(c.realised_pnl)}</td>
+      <td></td>
+    </tr>`).join('');
 
   const undsInGroup = [...new Set(gLots.map(l => l.und))];
   function scLabel(key) {
@@ -383,15 +474,19 @@ function renderGroupCard(gid, eff) {
     }).join(' / ');
   }
 
-  const totSL  = gLots.reduce((s, lot) => { const v = ((state.scenarioLevels[lot.und] || {})[eff.view] || {}).sl;     return v != null ? s + manPayoff(lot, v) : s; }, 0);
-  const totTgt = gLots.reduce((s, lot) => { const v = ((state.scenarioLevels[lot.und] || {})[eff.view] || {}).target; return v != null ? s + manPayoff(lot, v) : s; }, 0);
-  const totNow = manNowSum(gLots.map(lot => lot.lotPnl));
-  // F46 P2: group "At expiry" total only when every lot has a value (live legs with a spot).
-  const hasExp = gLots.length > 0 && gLots.every(lot => lot.lotPnlExp != null);
-  const totExp = hasExp ? gLots.reduce((s, lot) => s + lot.lotPnlExp, 0) : null;
+  // Group totals = open lots + realised P&L of the group's closed legs (manTileTotals).
+  const gTot   = manTileTotals(manSelectedUnd, manSelectedMonth, { groupState: manGroupState, assign: manAssign })
+                   .groups.find(x => x.id === gid);
+  const totSL  = gTot.sl_pnl;
+  const totTgt = gTot.target_pnl;
+  const totNow = gTot.pnl_now;
+  // At expiry only when every open lot has a value (live legs with a spot); closed legs are fixed.
+  const totExp = gTot.pnl_at_expiry;
+  const hasExp = totExp != null;
+  const hasAny = gLots.length > 0 || closedG.length > 0;
 
   const dropHint = `<div class="man-empty-zone">${t('man.drop_hint')}</div>`;
-  const tableSection = gLots.length ? `
+  const tableSection = hasAny ? `
     <div style="overflow-x:auto;max-height:184px;overflow-y:auto;">
       <table style="width:100%;border-collapse:collapse;font-size:11px;">
         <thead><tr>
@@ -429,11 +524,11 @@ function renderGroupCard(gid, eff) {
             ${gLots.length ? `<span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${gLots.length} lot${gLots.length !== 1 ? 's' : ''}</span>` : ''}
           </div>
           <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-            ${gLots.length ? `
-              <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.at_sl')}&nbsp;<span class="${totSL >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totSL)}</span></span>
-              <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.at_tgt')}&nbsp;<span class="${totTgt >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totTgt)}</span></span>
+            ${hasAny ? `
+              <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.at_sl')}&nbsp;<span class="${manPnlCls(totSL)}" style="font-weight:600;">${manPnlCell(totSL)}</span></span>
+              <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.at_tgt')}&nbsp;<span class="${manPnlCls(totTgt)}" style="font-weight:600;">${manPnlCell(totTgt)}</span></span>
               <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.now_lbl')}&nbsp;<span class="${manPnlCls(totNow)}" style="font-weight:600;">${manPnlCell(totNow)}</span></span>
-              ${hasExp ? `<span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.exp_lbl')}&nbsp;<span class="${totExp >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totExp)}</span></span>` : ''}
+              ${hasExp ? `<span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.exp_lbl')}&nbsp;<span class="${manPnlCls(totExp)}" style="font-weight:600;">${manPnlCell(totExp)}</span></span>` : ''}
             ` : ''}
             <button class="man-view-btn" onclick="manToggleView('${gid}')">${isBull ? t('man.bear_view_btn') : t('man.bull_view_btn')}</button>
           </div>
@@ -459,18 +554,19 @@ function renderMonthExpiryPanel() {
       <span style="color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${label}</span>
       <span style="font-weight:600;">${val(p.pnl_at_expiry)}</span>
     </div>`;
-  const rows = groups.filter(g => g.lot_count).map(g => {
+  const has = p => p.lot_count || p.closed_count;
+  const rows = groups.filter(has).map(g => {
     const icon = (MAN_GROUPS.find(x => x.id === g.id) || {}).icon || '';
     return row(`${icon} ${_escHtml(g.name)}`, g);
-  }).join('') + (pool.lot_count ? row(t('man.pool_lbl'), pool) : '');
+  }).join('') + (has(pool) ? row(t('man.pool_lbl'), pool) : '');
   return `
       <div class="man-spark-panel">
         <div class="man-spark-title">${t('man.exp_lbl')} · ${manSelectedUnd} ${manSelectedMonth}</div>
-        <div style="font-family:var(--fm);font-size:20px;font-weight:700;margin:2px 0 2px;">${total.lot_count ? val(total.pnl_at_expiry) : '—'}</div>
+        <div style="font-family:var(--fm);font-size:20px;font-weight:700;margin:2px 0 2px;">${has(total) ? val(total.pnl_at_expiry) : '—'}</div>
         <div style="font-family:var(--fm);font-size:10px;color:var(--t3);margin-bottom:8px;">
-          ${t('man.now_lbl')}&nbsp;${total.lot_count ? val(total.pnl_now) : '—'}
+          ${t('man.now_lbl')}&nbsp;${has(total) ? val(total.pnl_now) : '—'}
         </div>
-        ${total.lot_count && total.pnl_at_expiry == null
+        ${has(total) && total.pnl_at_expiry == null
           ? `<div class="man-spark-empty" style="padding:4px 0;">${t('man.exp_needs_refresh')}</div>` : ''}
         <div style="border-top:1px solid var(--border);padding-top:6px;overflow-y:auto;">${rows}</div>
       </div>`;
@@ -479,8 +575,8 @@ function renderMonthExpiryPanel() {
 // ── P&L history chart ─────────────────────────────────────────────────────────
 // One line chart in #man-hist-container (between the month tiles and the Groups card) with two
 // lines: the active group's P&L and the month total's P&L, over every day recorded for this
-// und+month (each Refresh from Zerodha / Save Snapshot). Days where the group had no lots leave
-// a gap in the group line.
+// und+month (recorded on each Refresh from Zerodha; includes the realised P&L of closed legs).
+// Days where the group had no lots leave a gap in the group line.
 function renderHistoryCharts(gid) {
   const id   = 'man-hist-chart';
   const host = document.getElementById('man-hist-container');
@@ -563,32 +659,6 @@ function renderHistoryCharts(gid) {
       },
     },
   });
-}
-
-// ── Snapshot Save ─────────────────────────────────────────────────────────────
-// Records today's point for the selected tile (same as the automatic record after a refresh),
-// with the session note.
-export async function manSaveSnapshot() {
-  if (!manSelectedMonth) { alert(t('man.alert_select_month')); return; }
-
-  const notesEl = document.getElementById('man-snapshot-notes');
-  const notes   = notesEl ? notesEl.value.trim() : '';
-  const btn     = document.getElementById('man-snapshot-btn');
-
-  try {
-    if (btn) { btn.disabled = true; btn.textContent = t('man.saving'); }
-    const saved = await manRecordHistory(manSelectedUnd, manSelectedMonth,
-                                         { groupState: manGroupState, assign: manAssign }, notes);
-    if (!saved) { alert(t('man.alert_no_lots')); return; }
-    await manLoadHistory(manSelectedMonth);
-    renderHistoryCharts(manActiveTab);
-    if (notesEl) notesEl.value = '';
-    alert(`Snapshot saved for ${manSelectedUnd} ${manSelectedMonth}`);
-  } catch(e) {
-    alert('Snapshot failed: ' + e.message);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = t('man.save_snapshot_btn'); }
-  }
 }
 
 async function manLoadHistory(month) {
@@ -779,7 +849,7 @@ export async function initManoeuvre() {
   await manLoad(manSelectedMonth);
   manActiveTab = 'anchor';
 
-  await manLoadHistory(manSelectedMonth);
+  await Promise.all([manLoadHistory(manSelectedMonth), manLoadClosed(manSelectedUnd, manSelectedMonth)]);
 
   renderMonthTiles();
   renderTabStrip();
@@ -797,14 +867,22 @@ const _LIVE_LOGIN_REASONS = {
   token_expired:  'man.live_reason_token_expired',
 };
 
-// After a refresh: record today's P&L point for every refreshed tile, then reload the selected
-// tile's history. Each tile's setup is loaded (DB / browser copy) rather than taken from the page,
-// because the automatic refresh on open can finish before the page has loaded its own setup.
-async function manRecordLiveTiles(keys) {
+// After a refresh, for every refreshed tile: store today's closed legs against their groups, reload
+// the tile's closed legs, then record today's P&L point (open + realised). Each tile's setup is
+// loaded (DB / browser copy) rather than taken from the page, because the automatic refresh on open
+// can finish before the page has loaded its own setup.
+async function manRecordLiveTiles(keys, closedByKey) {
   for (const key of keys) {
     const [und, month] = key.split('|');
+    const setup = await manFetchSetup(und, month);
     try {
-      await manRecordHistory(und, month, await manFetchSetup(und, month), null);
+      await manRecordClosed(und, month, manClosedRows(closedByKey[key], setup));
+    } catch (e) {
+      console.warn('[manoeuvre] closed-legs record failed for', key, e);
+    }
+    await manLoadClosed(und, month);
+    try {
+      await manRecordHistory(und, month, setup);
     } catch (e) {
       console.warn('[manoeuvre] history record failed for', key, e);
     }
@@ -828,14 +906,18 @@ export async function manRefreshLive() {
     const data = await fetchManoeuvreLiveAll(monthIdxs);
     const views = (data && Array.isArray(data.views)) ? data.views : [];
     const byKey = {};
+    const closedByKey = {};
     for (const v of views) {
-      if (v && v.available && v.exp) byKey[v.underlying + '|' + v.exp] = liveLegsToRows(v);
+      if (v && v.available && v.exp) {
+        byKey[v.underlying + '|' + v.exp] = liveLegsToRows(v);
+        closedByKey[v.underlying + '|' + v.exp] = Array.isArray(v.closed_legs) ? v.closed_legs : [];
+      }
     }
     if (Object.keys(byKey).length) {
       _manLiveByKey  = byKey;
       const d = new Date(data.fetched_at);
       _manLiveNote(t('man.live_refreshed') + ' ' + (isNaN(d.getTime()) ? '' : d.toLocaleTimeString()));
-      await manRecordLiveTiles(Object.keys(byKey));
+      await manRecordLiveTiles(Object.keys(byKey), closedByKey);
     } else {
       const first = views.find(v => v && v.reason) || {};
       _manLiveNote(_LIVE_LOGIN_REASONS[first.reason] ? t(_LIVE_LOGIN_REASONS[first.reason])
