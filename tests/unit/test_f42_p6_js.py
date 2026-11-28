@@ -134,13 +134,13 @@ STUBS = {
 @pytest.fixture(scope="module")
 def out(tmp_path_factory) -> dict:
     d = tmp_path_factory.mktemp("p6js")
-    (d / "package.json").write_text('{"type":"module"}')
+    (d / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     for rel, text in STUBS.items():
         (d / rel).parent.mkdir(parents=True, exist_ok=True)
-        (d / rel).write_text(text)
-    (d / "js/fno/trade-analytics.js").write_text(JS)
-    (d / "fixtures.json").write_text(json.dumps({"ok": _ok()}))
-    (d / "harness.mjs").write_text(HARNESS.read_text(encoding="utf-8"))
+        (d / rel).write_text(text, encoding="utf-8")
+    (d / "js/fno/trade-analytics.js").write_text(JS, encoding="utf-8")
+    (d / "fixtures.json").write_text(json.dumps({"ok": _ok()}), encoding="utf-8")
+    (d / "harness.mjs").write_text(HARNESS.read_text(encoding="utf-8"), encoding="utf-8")
     r = subprocess.run([NODE, "harness.mjs"], cwd=d, capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert r.returncode == 0, r.stderr[-3000:]
     return json.loads(r.stdout.strip().splitlines()[-1])

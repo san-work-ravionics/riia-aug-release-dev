@@ -115,7 +115,7 @@ def test_legacy_eur_analytics_unchanged(legacy_client):
     got = _analytics(legacy_client)
     if os.environ.get("F44P2_WRITE_SNAPSHOT") == "1":
         SNAPSHOT.parent.mkdir(exist_ok=True)
-        SNAPSHOT.write_text(json.dumps(got, indent=1, sort_keys=True))
+        SNAPSHOT.write_text(json.dumps(got, indent=1, sort_keys=True), encoding="utf-8")
     expected = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
     _assert_superset(expected, got)
 

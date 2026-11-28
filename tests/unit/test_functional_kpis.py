@@ -431,7 +431,7 @@ class TestFunctionalKPIsEndpoint:
             minute=5, second=0, microsecond=0
         ).isoformat()
         csv_path = os.path.join(self.tmp_path, "chat_monitor.csv")
-        with open(csv_path, "w", newline="") as f:
+        with open(csv_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=["timestamp", "low_confidence"])
             writer.writeheader()
             writer.writerow({"timestamp": now_str, "low_confidence": "1"})

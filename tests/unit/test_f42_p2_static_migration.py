@@ -104,7 +104,7 @@ def _alembic(db: Path, *args: str) -> subprocess.CompletedProcess:
     env = {**os.environ, "DATABASE_URL": f"sqlite:///{db}", "RITA_ENV": "development",
            "PYTHONPATH": str(_ROOT / "src")}
     return subprocess.run([sys.executable, "-m", "alembic", *args], cwd=_ROOT, env=env,
-                          capture_output=True, text=True, timeout=300)
+                          capture_output=True, text=True, encoding="utf-8", timeout=300)
 
 
 def _tables(db: Path) -> set[str]:

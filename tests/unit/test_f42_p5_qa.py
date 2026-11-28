@@ -463,7 +463,7 @@ def _gen(out, hashseed: str = "0", cwd=None) -> subprocess.CompletedProcess:
     env["PYTHONHASHSEED"] = hashseed
     return subprocess.run(
         [sys.executable, str(GEN), "--nifty-lot", str(LOTS["NIFTY"]), "--banknifty-lot", str(LOTS["BANKNIFTY"]),
-         "--out", str(out)], cwd=cwd, env=env, capture_output=True, text=True, timeout=120, check=True)
+         "--out", str(out)], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120, check=True)
 
 
 def test_qa_generator_twice_with_different_hash_seeds_and_cwd_is_byte_identical(tmp_path):
@@ -499,7 +499,7 @@ def test_qa_generator_reads_only_the_closes_fixture(tmp_path):
         except SystemExit:
             pass
         json.dump(seen, _real({str(log)!r}, "w"))
-    """))
+    """), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     subprocess.run([sys.executable, str(spy)], cwd=tmp_path, env=env, check=True, capture_output=True, timeout=120)
     seen = json.loads(log.read_text(encoding="utf-8"))
@@ -833,7 +833,7 @@ def test_qa_http_corrupt_sample_file_is_sample_failed_with_nothing_left(client, 
                                                                        tmp_path):
     who("qa-a")
     d = _sample_copy(tmp_path, monkeypatch)
-    (d / "SAMPLE_ledger.csv").write_text("nonsense,columns\n1,2\n")
+    (d / "SAMPLE_ledger.csv").write_text("nonsense,columns\n1,2\n", encoding="utf-8")
     assert client.get(ST).json()["sample"]["can_load"] is True    # readiness is existence + size only
     r = client.post(SAMPLE).json()
     assert (r["status"], r["reason"]) == ("refused", "sample_failed")
@@ -1134,14 +1134,14 @@ def node_out(tmp_path):
     root = tmp_path / "web"
     (root / "fno").mkdir(parents=True)
     (root / "shared").mkdir()
-    (root / "package.json").write_text('{"type":"module"}')
+    (root / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     shutil.copy(JS_DIR / "trade-import.js", root / "fno" / "trade-import.js")
     shutil.copy(h.REPO / "dashboard" / "js" / "shared" / "utils.js", root / "shared" / "utils.js")
     (root / "fno" / "api.js").write_text(
-        "export const api = (u, m) => globalThis.__api(u, m);\nexport const apiUpload = async () => ({});\n")
+        "export const api = (u, m) => globalThis.__api(u, m);\nexport const apiUpload = async () => ({});\n", encoding="utf-8")
     (root / "fno" / "trade-analysis.js").write_text(
-        "export async function taRefresh() { await globalThis.__onRefresh(); }\n")
-    (root / "harness.mjs").write_text(_HARNESS)
+        "export async function taRefresh() { await globalThis.__onRefresh(); }\n", encoding="utf-8")
+    (root / "harness.mjs").write_text(_HARNESS, encoding="utf-8")
     r = subprocess.run(["node", "harness.mjs"], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr[-2000:]
     return json.loads(r.stdout.strip().splitlines()[-1])

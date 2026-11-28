@@ -160,7 +160,7 @@ def test_trained_on_reads_the_pipeline_run_row(repo):
         "round,timestamp,source,notes\n"
         "1,2026-04-15 16:00:24,trained,run_id=bbbb2222\n"
         "2,2026-06-01 10:00:00,loaded_existing,run_id=bbbb2222\n"                 # a re-evaluation, not the training
-        "3,2026-05-01 09:00:00,trained,run_id=eeee5555\n")
+        "3,2026-05-01 09:00:00,trained,run_id=eeee5555\n", encoding="utf-8")
     assert r.trained_on("ASML", model) == date(2026, 4, 15)
 
 
@@ -170,14 +170,14 @@ def test_trained_on_falls_back_to_the_file_time(repo, history):
     r, folder = repo
     model = _touch(folder / "rita_ddqn_v2_asml_bbbb2222.zip", "2026-04-20")
     if history is not None:
-        (folder / "training_history.csv").write_text(history)
+        (folder / "training_history.csv").write_text(history, encoding="utf-8")
     assert r.trained_on("ASML", model) == date(2026, 4, 20)
 
 
 def test_split_for_uses_fixed_dates_or_the_reproduced_split(repo):
     r, folder = repo
     model = _touch(folder / "rita_ddqn_v2_asml_bbbb2222.zip", "2026-04-15")
-    (folder / "training_history.csv").write_text("round,timestamp,source,notes\n1,2026-04-15 16:00:24,trained,run_id=bbbb2222\n")
+    (folder / "training_history.csv").write_text("round,timestamp,source,notes\n1,2026-04-15 16:00:24,trained,run_id=bbbb2222\n", encoding="utf-8")
     idx = pd.bdate_range("2010-01-01", "2026-11-06")
     f34 = r.split_for(_lin("f34p25"), "ASML", model, idx)
     assert f34 == LineageSplit(date(2022, 12, 31), date(2023, 1, 1), date(2024, 12, 31), date(2025, 1, 1))

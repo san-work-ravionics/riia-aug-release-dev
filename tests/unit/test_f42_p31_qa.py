@@ -948,23 +948,23 @@ def test_hostile_server_strings_are_escaped_in_every_rendered_fragment(tmp_path)
     shared = tmp_path / "js/shared"
     fno.mkdir(parents=True)
     shared.mkdir(parents=True)
-    (tmp_path / "package.json").write_text('{"type":"module"}')
-    (fno / "trade-analytics.js").write_text(JS)
-    (fno / "api.js").write_text("export async function api(u){ return globalThis.__t.payload; }")
-    (shared / "utils.js").write_text("export function setEl(id,h){ globalThis.__t.els[id]=h; }")
+    (tmp_path / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+    (fno / "trade-analytics.js").write_text(JS, encoding="utf-8")
+    (fno / "api.js").write_text("export async function api(u){ return globalThis.__t.payload; }", encoding="utf-8")
+    (shared / "utils.js").write_text("export function setEl(id,h){ globalThis.__t.els[id]=h; }", encoding="utf-8")
     (shared / "charts.js").write_text("export function mkChart(id,c){ globalThis.__t.labels.push(...c.data.datasets.map(d=>d.label)); }"
-                                      " export function destroyChart(id){}")
+                                      " export function destroyChart(id){}", encoding="utf-8")
     (fno / "trade-analysis.js").write_text(
         "export const _esc = v => String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');"
         "export const _num = (v, d = 0) => v == null ? '—' : Number(v).toFixed(d);"
         "export const _pnl = v => v == null ? '—' : Number(v).toFixed(0);"
-        "export const taGetFilters=()=>({underlying:'ALL',month:''});")
+        "export const taGetFilters=()=>({underlying:'ALL',month:''});", encoding="utf-8")
     (tmp_path / "run.mjs").write_text(
         f"globalThis.__t={{els:{{}},labels:[],payload:{json.dumps(payload, default=str)}}};"
         "globalThis.document={getElementById:()=>({style:{},checked:false,value:''})};"
         "globalThis.Chart=function(){};"
-        "await import('./harness.mjs');")
-    (tmp_path / "harness.mjs").write_text(_HOSTILE)
+        "await import('./harness.mjs');", encoding="utf-8")
+    (tmp_path / "harness.mjs").write_text(_HOSTILE, encoding="utf-8")
     r = subprocess.run([_NODE, "run.mjs"], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout.strip().splitlines()[-1])
