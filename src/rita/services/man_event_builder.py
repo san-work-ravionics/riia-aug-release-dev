@@ -95,6 +95,29 @@ def tile_month(ym: Optional[str]) -> Optional[str]:
     return MONTHS[m - 1] if 1 <= m <= 12 else None
 
 
+def live_ym(month: str, today: date) -> Optional[str]:
+    """``YYYY-MM`` of the contract a Manoeuvre month tile shows today (code review C1): a month
+    earlier than today's month is next year; the current month stays this year even after its
+    expiry (same rule as the F46 live view). None for an unknown month key."""
+    key = (month or "").strip().upper()
+    if key not in MONTHS:
+        return None
+    m = MONTHS.index(key) + 1
+    year = today.year + 1 if m < today.month else today.year
+    return f"{year:04d}-{m:02d}"
+
+
+def is_live_contract(expiry_ym: Optional[str], month: str, today: date) -> bool:
+    """True when a fill's contract (``expiry_ym``) is the one the tile shows today. Unknown
+    expiry → False (never attached to the live tile)."""
+    return bool(expiry_ym) and expiry_ym == live_ym(month, today)
+
+
+def remove_note(notes: Optional[str], tag: str) -> Optional[str]:
+    parts = [p for p in (notes or "").split(",") if p and p != tag]
+    return ",".join(parts) or None
+
+
 def dte(expiry: Optional[date], on: date) -> Optional[int]:
     """Calendar days to expiry, clamped at 0 (0 on expiry day); None without an expiry date."""
     return max(0, (expiry - on).days) if expiry else None
@@ -159,6 +182,10 @@ class FillIn:
     signed_qty: int                     # BUY +, SELL −
     price: Optional[float]
     anchor_before: Optional[int] = None  # Kite overnight_quantity on the day's first fill
+    # Code review C3: the stored history may start mid-position (first stored fill of the
+    # instrument, no anchor, on or before the first imported Console day) → its cycle's cost and
+    # direction are unknown.
+    history_start_unknown: bool = False
 
 
 def _consume(queue: list[list[Any]], units: int, exit_price: Optional[float]) -> Optional[float]:
@@ -186,13 +213,38 @@ def _consume(queue: list[list[Any]], units: int, exit_price: Optional[float]) ->
 
 def walk_fills(fills: Sequence[FillIn]) -> list[list[tuple[Segment, Optional[float]]]]:
     """Per fill: its segments, each with its realised P&L (None for open/add or unknown cost)."""
+    return walk_fills_flagged(fills)[0]
+
+
+def walk_fills_flagged(
+    fills: Sequence[FillIn],
+) -> tuple[list[list[tuple[Segment, Optional[float]]]], list[bool]]:
+    """``walk_fills`` plus one ``opening_unknown`` flag per fill (code review C3).
+
+    A fill is flagged — and every realised P&L of its cycle is None, never estimated — when
+      * its cycle starts at a fill with ``history_start_unknown`` (the stored history may begin
+        mid-position, so a "close" could look like an "open"), or
+      * a later anchor (Kite ``overnight_quantity``) disagrees with the running position: the
+        fills since the position was last flat were sequenced on a wrong starting position.
+    A cycle ends when the running position returns to 0.
+    """
     running = 0
     queue: list[list[Any]] = []          # [signed units, price | None]
     out: list[list[tuple[Segment, Optional[float]]]] = []
-    for f in fills:
+    flags: list[bool] = []
+    cycle: list[int] = []                # fill indexes since the position was last flat
+    unknown = False
+    for i, f in enumerate(fills):
         if f.anchor_before is not None and f.anchor_before != running:
+            for j in cycle:              # sequenced on a wrong start → no trustworthy cost
+                flags[j] = True
+                out[j] = [(s, None) for s, _r in out[j]]
+            cycle = []
+            unknown = False
             running = f.anchor_before
             queue = [[running, None]] if running else []
+        if running == 0 and f.history_start_unknown:
+            unknown = True
         after = running + f.signed_qty
         res: list[tuple[Segment, Optional[float]]] = []
         for seg in split_flip(running, after):
@@ -200,10 +252,16 @@ def walk_fills(fills: Sequence[FillIn]) -> list[list[tuple[Segment, Optional[flo
                 queue.append([seg.position_after - seg.position_before, f.price])
                 res.append((seg, None))
             else:
-                res.append((seg, _consume(queue, seg.qty_units, f.price)))
-        running = after
+                realised = _consume(queue, seg.qty_units, f.price)
+                res.append((seg, None if unknown else realised))
         out.append(res)
-    return out
+        flags.append(unknown)
+        cycle.append(i)
+        running = after
+        if running == 0:
+            cycle = []
+            unknown = False
+    return out, flags
 
 
 def fifo_realised(fills: Sequence[FillIn]) -> list[Optional[float]]:
@@ -251,6 +309,16 @@ class TradingCalendar:
         if hi > last:
             return n + _weekdays(max(lo, last), hi), BASIS_WEEKDAY
         return n, BASIS_CACHE
+
+    def prev_day(self, d: date) -> date:
+        """The trading day before ``d`` (cached date, else the previous weekday)."""
+        i = bisect.bisect_left(self._dates, d)
+        if i > 0 and (d - self._dates[i - 1]).days <= 7:
+            return self._dates[i - 1]
+        pd = d - timedelta(days=1)
+        while pd.weekday() >= 5:
+            pd -= timedelta(days=1)
+        return pd
 
     def next_day(self, d: date) -> date:
         """The next trading day after ``d``."""

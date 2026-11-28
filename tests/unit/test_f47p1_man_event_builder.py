@@ -231,3 +231,47 @@ def test_dte_clamped_and_tile_month():
     assert b.dte(date(2027, 1, 28), date(2027, 1, 20)) == 8
     assert b.dte(None, date(2027, 1, 20)) is None
     assert b.tile_month("2027-01") == "JAN" and b.tile_month(None) is None
+
+
+# ── Code review fixes ─────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("month, today, ym", [
+    ("JAN", date(2026, 11, 28), "2027-01"),      # earlier month → next year
+    ("NOV", date(2026, 11, 28), "2026-11"),      # current month stays this year (even expired)
+    ("DEC", date(2026, 11, 28), "2026-12"),
+    ("dec", date(2026, 12, 31), "2026-12"),
+    ("XYZ", date(2026, 11, 28), None),
+])
+def test_c1_live_ym(month, today, ym):
+    assert b.live_ym(month, today) == ym
+
+
+def test_c1_is_live_contract():
+    today = date(2026, 11, 28)
+    assert b.is_live_contract("2027-01", "JAN", today)
+    assert not b.is_live_contract("2026-01", "JAN", today)     # a past year's contract
+    assert not b.is_live_contract(None, "JAN", today)          # unknown expiry never attached
+
+
+def test_c2_prev_day():
+    cal = b.TradingCalendar([date(2027, 1, 22), date(2027, 1, 25), date(2027, 1, 27)])
+    assert cal.prev_day(date(2027, 1, 27)) == date(2027, 1, 25)   # 26 Jan holiday skipped
+    assert cal.prev_day(date(2027, 1, 25)) == date(2027, 1, 22)
+    assert b.TradingCalendar([]).prev_day(date(2027, 1, 11)) == date(2027, 1, 8)   # Mon → Fri
+
+
+def test_c3_history_start_unknown_nulls_the_whole_first_cycle():
+    fills = [b.FillIn(75, 60.0, history_start_unknown=True), b.FillIn(-75, 80.0),
+             b.FillIn(-75, 100.0), b.FillIn(75, 90.0)]
+    out, flags = b.walk_fills_flagged(fills)
+    assert flags == [True, True, False, False]
+    assert out[1][0][1] is None                      # no estimate inside the unknown cycle
+    assert out[3][0][1] == 750.0                     # the next cycle is known again
+
+
+def test_c3_anchor_mismatch_flags_the_fills_before_it():
+    fills = [b.FillIn(-75, 100.0), b.FillIn(75, 60.0, anchor_before=-150)]
+    out, flags = b.walk_fills_flagged(fills)
+    assert flags[0] is True and out[0][0][1] is None
+    assert b.remove_note("a,opening_unknown", "opening_unknown") == "a"
+    assert b.remove_note("opening_unknown", "opening_unknown") is None

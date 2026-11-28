@@ -19,8 +19,10 @@ from rita.models.man_event import ManEventModel
 from rita.repositories.kite_session_file import IST
 from rita.repositories.man_closed_leg import ManClosedLegRepository
 from rita.repositories.man_group_assignment import ManGroupAssignmentRepository
+from rita.schemas.man_closed_leg import ManClosedLegsRecordRequest
 from rita.schemas.manoeuvres import ManoeuvreCreate
 from rita.services import man_event_capture as cap
+from rita.services.man_closed_leg_service import ManClosedLegService
 from rita.services.man_event_service import ManEventService
 
 SYM_A = "NIFTY27JAN26000CE"
@@ -68,26 +70,39 @@ def _events(db):
     return db.query(ManEventModel).order_by(ManEventModel.event_ts, ManEventModel.fill_key).all()
 
 
-def _console(db, *rows):
-    db.add(FnoImportRunModel(id="run1", user_id="u1", kind="tradebook", file_name="tb.csv",
-                             file_sha256="0" * 64, file_size=1, status="ok"))
-    for tid, day, side, qty, px, hour in rows:
+def _console(db, *rows, symbol=SYM_A, ym="2027-01", expiry=date(2027, 1, 28), pad=True):
+    """Fake Console fills of one contract. ``pad`` adds one earlier fill of an unsupported
+    underlying (skipped by the back-fill) so the user's import history starts before these rows
+    — otherwise the first cycle is ``opening_unknown`` by design (code review C3)."""
+    if db.get(FnoImportRunModel, "run1") is None:
+        db.add(FnoImportRunModel(id="run1", user_id="u1", kind="tradebook", file_name="tb.csv",
+                                 file_sha256="0" * 64, file_size=1, status="ok"))
+    if pad:
+        rows = (("PAD1", date(2025, 6, 1), "buy", 1, 1.0, 10, "SENSEX"),) + rows
+    for tid, day, side, qty, px, hour, *und in rows:
         db.add(FnoTradeModel(
-            user_id="u1", import_run_id="run1", symbol=SYM_A, trade_date=day, trade_type=side,
+            user_id="u1", import_run_id="run1", symbol=symbol, trade_date=day, trade_type=side,
             quantity=qty, price=px, trade_id=tid, order_id="O" + tid,
-            order_execution_time=datetime(day.year, day.month, day.day, hour), underlying="NIFTY",
-            instrument_type="CE", strike=26000, expiry_ym="2027-01", expiry_date=date(2027, 1, 28),
-            parse_status="ok"))
+            order_execution_time=datetime(day.year, day.month, day.day, hour),
+            underlying=und[0] if und else "NIFTY", instrument_type="CE", strike=26000,
+            expiry_ym=ym, expiry_date=expiry, parse_status="ok"))
     db.commit()
+
+
+TODAY = NOW.date()          # the JAN tile shows the Jan 2027 contract on this day
+
+
+def _svc(db):
+    return ManEventService(db, today=TODAY)
 
 
 # ── Kite capture ──────────────────────────────────────────────────────────────
 
 def test_capture_twice_adds_no_rows(db_session):
     _assign(db_session, {f"{FULL_A}_L1": "spread", f"{FULL_B}_L1": "spread"})
-    first = ManEventService(db_session).capture_kite("NIFTY", "JAN", _bundle(ROLL_TRADES, ROLL_NET), NOW)
+    first = _svc(db_session).capture_kite("NIFTY", "JAN", _bundle(ROLL_TRADES, ROLL_NET), NOW)
     n = db_session.query(ManEventModel).count()
-    second = ManEventService(db_session).capture_kite("NIFTY", "JAN", _bundle(ROLL_TRADES, ROLL_NET), NOW)
+    second = _svc(db_session).capture_kite("NIFTY", "JAN", _bundle(ROLL_TRADES, ROLL_NET), NOW)
     assert first.captured == 3 and first.rolls == 1
     assert second.captured == 0 and second.rolls == 0
     assert db_session.query(ManEventModel).count() == n == 4          # 3 fills + 1 roll
@@ -95,7 +110,7 @@ def test_capture_twice_adds_no_rows(db_session):
 
 def test_capture_types_realised_and_roll_links(db_session):
     _assign(db_session, {f"{FULL_A}_L1": "spread", f"{FULL_B}_L1": "spread"})
-    ManEventService(db_session).capture_kite("NIFTY", "JAN", _bundle(ROLL_TRADES, ROLL_NET), NOW)
+    _svc(db_session).capture_kite("NIFTY", "JAN", _bundle(ROLL_TRADES, ROLL_NET), NOW)
     open_a, close_a, open_b, roll = _events(db_session)
     assert (open_a.event_type, close_a.event_type, open_b.event_type, roll.event_type) == (
         "open", "close", "open", "roll")
@@ -110,18 +125,18 @@ def test_capture_types_realised_and_roll_links(db_session):
 
 def test_roll_removed_when_a_member_changes_group(db_session):
     _assign(db_session, {f"{FULL_A}_L1": "spread", f"{FULL_B}_L1": "spread"})
-    svc = ManEventService(db_session)
+    svc = _svc(db_session)
     svc.capture_kite("NIFTY", "JAN", _bundle(ROLL_TRADES, ROLL_NET), NOW)
     open_b = next(e for e in _events(db_session) if e.instrument == SYM_B)
     open_b.group_id = "hedge"
     db_session.commit()
-    assert ManEventService(db_session).detect_rolls("NIFTY", "JAN") == 0
+    assert _svc(db_session).detect_rolls("NIFTY", "JAN") == 0
     assert not [e for e in _events(db_session) if e.event_type == "roll"]
     assert all(e.roll_id is None for e in _events(db_session))
 
 
 def test_plan_denied_capture_is_skipped(db_session):
-    res = ManEventService(db_session).capture_kite(
+    res = _svc(db_session).capture_kite(
         "NIFTY", "JAN", SimpleNamespace(trades=_fail()), NOW)
     assert res.reason == "kite_error" and "permission" in res.message
     assert res.captured == 0 and db_session.query(ManEventModel).count() == 0
@@ -141,7 +156,7 @@ def test_closed_legs_put_still_works_when_capture_cannot_read_kite(client, db_se
 
 def test_realised_is_null_when_cost_unknown(db_session):
     trades = [_trade("9", SYM_A, "BUY", 75, 60.0, "2027-01-05 10:00:00")]
-    ManEventService(db_session).capture_kite(
+    _svc(db_session).capture_kite(
         "NIFTY", "JAN", _bundle(trades, [_net(SYM_A, 0, overnight=-75)]), NOW)
     (e,) = _events(db_session)
     assert e.event_type == "close" and e.anchor and e.position_before == -75
@@ -151,7 +166,7 @@ def test_realised_is_null_when_cost_unknown(db_session):
 def test_position_mismatch_and_open_order_notes(db_session):
     trades = [_trade("5", SYM_A, "SELL", 75, 100.0, "2027-01-05 10:00:00")]
     orders = [{"order_id": "O5", "status": "OPEN"}]
-    ManEventService(db_session).capture_kite(
+    _svc(db_session).capture_kite(
         "NIFTY", "JAN", _bundle(trades, [_net(SYM_A, -150)], orders), NOW)
     (e,) = _events(db_session)
     assert "position_mismatch" in e.notes and "partial_fill_order_open" in e.notes
@@ -161,11 +176,11 @@ def test_position_mismatch_and_open_order_notes(db_session):
 
 def test_kite_then_console_is_one_confirmed_row(db_session):
     trades = [_trade("11", SYM_A, "BUY", 75, 61.0, "2027-01-05 11:00:05")]
-    ManEventService(db_session).capture_kite(
+    _svc(db_session).capture_kite(
         "NIFTY", "JAN", _bundle(trades, [_net(SYM_A, 0, overnight=-75)]), NOW)
     _console(db_session, ("10", date(2027, 1, 4), "sell", 75, 120.0, 10),
              ("11", date(2027, 1, 5), "buy", 75, 60.0, 11))
-    res = ManEventService(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
+    res = _svc(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
     assert res.captured == 1 and res.updated == 1
     opened, closed = _events(db_session)
     assert opened.source == "console_import" and opened.event_type == "open"
@@ -177,11 +192,11 @@ def test_kite_then_console_is_one_confirmed_row(db_session):
 def test_console_reimport_adds_no_rows(db_session):
     _console(db_session, ("10", date(2027, 1, 4), "sell", 75, 120.0, 10),
              ("11", date(2027, 1, 5), "buy", 75, 60.0, 11))
-    svc = ManEventService(db_session)
+    svc = _svc(db_session)
     first = svc.ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
     n_events = db_session.query(ManEventModel).count()
     n_legs = db_session.query(ManClosedLegModel).count()
-    second = ManEventService(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
+    second = _svc(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
     assert first.captured == 2 and second.captured == 0 and second.updated == 0
     assert db_session.query(ManEventModel).count() == n_events == 2
     assert db_session.query(ManClosedLegModel).count() == n_legs == 1
@@ -195,7 +210,7 @@ def test_fine_tune_never_double_counts_a_kite_closed_leg(db_session):
          "realised_pnl": 4400.0, "source": "kite_positions"}])
     _console(db_session, ("10", date(2027, 1, 4), "sell", 75, 120.0, 10),
              ("11", date(2027, 1, 5), "buy", 75, 60.0, 11))
-    ManEventService(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
+    _svc(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
     legs = db_session.query(ManClosedLegModel).all()
     assert [(c.source, c.realised_pnl) for c in legs] == [("kite_positions", 4400.0)]
 
@@ -204,10 +219,10 @@ def test_console_close_with_unknown_cost_adds_no_closed_leg(db_session):
     # Kite saw a carried short closed today (anchored, no stored opening fill); the Console file
     # holds only that close, so the cost stays unknown → no order_history leg, no estimate.
     trades = [_trade("11", SYM_A, "BUY", 75, 60.0, "2027-01-05 11:00:00")]
-    ManEventService(db_session).capture_kite(
+    _svc(db_session).capture_kite(
         "NIFTY", "JAN", _bundle(trades, [_net(SYM_A, 0, overnight=-75)]), NOW)
     _console(db_session, ("11", date(2027, 1, 5), "buy", 75, 60.0, 11))
-    ManEventService(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
+    _svc(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
     (e,) = _events(db_session)
     assert e.event_type == "close" and e.console_confirmed and e.realised_pnl is None
     assert db_session.query(ManClosedLegModel).count() == 0
@@ -231,10 +246,10 @@ def test_replace_day_keeps_other_sources_and_kite_wins_same_day(db_session):
 
 
 def test_sample_trade_ids_and_disabled_backfill_are_skipped(db_session, monkeypatch):
-    _console(db_session, ("SMP1", date(2027, 1, 4), "sell", 75, 120.0, 10))
-    res = ManEventService(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
+    _console(db_session, ("SMP1", date(2027, 1, 4), "sell", 75, 120.0, 10), pad=False)
+    res = _svc(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
     assert res.captured == 0 and res.skipped == 1
-    svc = ManEventService(db_session)
+    svc = _svc(db_session)
     monkeypatch.setattr(svc._cfg, "console_backfill_enabled", False)
     assert svc.ingest_console("u1", None, None).reason == "disabled"
 
@@ -260,19 +275,19 @@ def test_console_hook_failure_rolls_back_and_never_raises(db_session, monkeypatc
 def test_regroup_after_page_assign(db_session):
     lot = get_settings().instruments.nifty.lot_size             # one lot, never hardcoded
     trades = [_trade("1", SYM_A, "SELL", lot, 100.0, "2027-01-05 10:00:00")]
-    ManEventService(db_session).capture_kite("NIFTY", "JAN", _bundle(trades, [_net(SYM_A, -lot)]), NOW)
+    _svc(db_session).capture_kite("NIFTY", "JAN", _bundle(trades, [_net(SYM_A, -lot)]), NOW)
     (e,) = _events(db_session)
     assert e.group_id is None and e.group_basis == "pool"
     _assign(db_session, {f"{FULL_A}_L1": "spread"})
     payload = ManoeuvreCreate(timestamp=NOW, date=NOW.date(), month="JAN", action="assign",
                               lot_key=f"{FULL_A}_L1", to_group="spread", und="NIFTY",
                               nifty_spot=25900.0)
-    assert ManEventService(db_session).record_page_action(payload, "m-1", NOW)
+    assert _svc(db_session).record_page_action(payload, "m-1", NOW)
     fill, page = sorted(_events(db_session), key=lambda x: x.source != "kite_trades")
     assert (fill.group_id, fill.group_basis) == ("spread", "assigned")
     assert page.source == "page" and page.event_type == "assign" and page.spot == 25900.0
     assert page.expiry_date == fill.expiry_date and page.lot_key == f"{FULL_A}_L1"
-    ManEventService(db_session).record_page_action(payload, "m-1", NOW)        # idempotent
+    _svc(db_session).record_page_action(payload, "m-1", NOW)        # idempotent
     assert db_session.query(ManEventModel).filter(ManEventModel.source == "page").count() == 1
 
 
@@ -338,5 +353,107 @@ def test_bundle_stops_after_failed_trades():
 
 @pytest.mark.parametrize("tile", [("SENSEX", "JAN"), ("NIFTY", "XYZ")])
 def test_unsupported_tile_is_skipped(db_session, tile):
-    res = ManEventService(db_session).capture_kite(*tile, _bundle(ROLL_TRADES, ROLL_NET), NOW)
+    res = _svc(db_session).capture_kite(*tile, _bundle(ROLL_TRADES, ROLL_NET), NOW)
     assert res.reason == "unsupported_tile" and db_session.query(ManEventModel).count() == 0
+
+
+# ── Code review fixes ─────────────────────────────────────────────────────────
+
+def test_c1_past_year_console_fill_never_reaches_the_live_tile(db_session):
+    # A Jan 2026 contract (same "NIFTY 26000 CE JAN" label) traded a year before the live Jan
+    # 2027 contract: stored as history, never assigned from today's groups, no closed leg.
+    _assign(db_session, {f"{FULL_A}_L1": "spread"})
+    _console(db_session, ("20", date(2026, 1, 5), "sell", 75, 120.0, 10),
+             ("21", date(2026, 1, 6), "buy", 75, 60.0, 11),
+             symbol="NIFTY26JAN26000CE", ym="2026-01", expiry=date(2026, 1, 27))
+    _svc(db_session).ingest_console("u1", None, date(2026, 1, 31))
+    evs = _events(db_session)
+    assert [e.event_type for e in evs] == ["open", "close"]
+    assert all(e.expiry_ym == "2026-01" and e.expiry_month == "JAN" for e in evs)
+    assert all(e.group_id is None and e.group_basis == "pool" for e in evs)
+    assert evs[1].realised_pnl == 4500.0                # history keeps its FIFO value
+    assert db_session.query(ManClosedLegModel).count() == 0
+
+
+def test_c1_live_contract_console_fill_still_writes_its_leg(db_session):
+    _assign(db_session, {f"{FULL_A}_L1": "spread"})
+    _console(db_session, ("10", date(2027, 1, 4), "sell", 75, 120.0, 10),
+             ("11", date(2027, 1, 5), "buy", 75, 60.0, 11))
+    _svc(db_session).ingest_console("u1", None, date(2027, 1, 31))
+    (leg,) = db_session.query(ManClosedLegModel).all()
+    assert leg.group_id == "spread" and leg.source == "order_history"
+
+
+def test_c1_regroup_on_a_page_assign_leaves_past_year_fills_alone(db_session):
+    _console(db_session, ("20", date(2026, 1, 5), "sell", 75, 120.0, 10),
+             symbol="NIFTY26JAN26000CE", ym="2026-01", expiry=date(2026, 1, 27))
+    _svc(db_session).ingest_console("u1", None, None)
+    _assign(db_session, {f"{FULL_A}_L1": "spread"})
+    assert _svc(db_session).regroup("NIFTY", "JAN") == 0
+    (e,) = _events(db_session)
+    assert e.group_basis == "pool"
+
+
+def test_c2_kite_refresh_next_day_removes_the_console_leg_of_the_previous_day(db_session):
+    repo = ManClosedLegRepository(db_session)
+    d, d1 = date(2027, 1, 4), date(2027, 1, 5)
+    repo.insert_order_history({"closed_on": d, "underlying": "NIFTY", "expiry_month": "JAN",
+                               "instrument": SYM_A, "full": FULL_A, "group_id": "spread",
+                               "lot_count": 1, "realised_pnl": 4500.0})
+    db_session.commit()
+    ManClosedLegService(db_session).record(ManClosedLegsRecordRequest(
+        month="JAN", und="NIFTY", legs=[{"instrument": SYM_A, "full": FULL_A,
+                                         "group_id": "spread", "lot_count": 1,
+                                         "realised_pnl": 4400.0}]), day=d1)
+    legs = db_session.query(ManClosedLegModel).all()
+    assert [(c.closed_on, c.source) for c in legs] == [(d1, "kite_positions")]
+
+
+def test_c2_other_days_and_instruments_are_kept(db_session):
+    repo = ManClosedLegRepository(db_session)
+    for day, instr in ((date(2027, 1, 1), SYM_A), (date(2027, 1, 4), SYM_B)):
+        repo.insert_order_history({"closed_on": day, "underlying": "NIFTY", "expiry_month": "JAN",
+                                   "instrument": instr, "full": instr, "group_id": None,
+                                   "lot_count": 1, "realised_pnl": 1.0})
+    db_session.commit()
+    repo.replace_day(date(2027, 1, 5), "NIFTY", "JAN", [
+        {"instrument": SYM_A, "full": FULL_A, "group_id": None, "lot_count": 1,
+         "realised_pnl": 2.0, "source": "kite_positions"}], prev_day=date(2027, 1, 4))
+    kept = {(c.closed_on, c.instrument, c.source) for c in db_session.query(ManClosedLegModel)}
+    assert (date(2027, 1, 1), SYM_A, "order_history") in kept          # older than the window
+    assert (date(2027, 1, 4), SYM_B, "order_history") in kept          # another instrument
+
+
+def test_c3_history_starting_on_the_first_import_day_is_opening_unknown(db_session):
+    # The user's first imported day holds a buy: it may close a short opened before the file.
+    _console(db_session, ("11", date(2027, 1, 4), "buy", 75, 60.0, 11),
+             ("12", date(2027, 1, 5), "sell", 75, 80.0, 11), pad=False)
+    _svc(db_session).ingest_console("u1", None, None)
+    first, second = _events(db_session)
+    assert "opening_unknown" in first.notes and "opening_unknown" in second.notes
+    assert second.realised_pnl is None                  # never estimated
+    assert db_session.query(ManClosedLegModel).count() == 0
+
+
+def test_c3_earlier_imports_are_read_so_the_cycle_is_complete(db_session):
+    # The opening sell was imported earlier (another file); the new file holds only the close.
+    _console(db_session, ("10", date(2027, 1, 4), "sell", 75, 120.0, 10),
+             ("11", date(2027, 1, 5), "buy", 75, 60.0, 11))
+    _svc(db_session).ingest_console("u1", date(2027, 1, 5), date(2027, 1, 5))
+    opened, closed = _events(db_session)
+    assert (opened.event_type, closed.event_type) == ("open", "close")
+    assert closed.realised_pnl == 4500.0 and not (closed.notes or "")
+
+
+def test_c4_failed_run_rollback_undoes_its_inserts(db_session):
+    from rita.repositories.man_event import ManEventRepository
+
+    repo = ManEventRepository(db_session)
+    row = {"fill_key": "k1", "source": "kite_trades", "event_type": "open",
+           "event_ts": datetime(2027, 1, 5, 10), "event_date": date(2027, 1, 5),
+           "underlying": "NIFTY", "expiry_month": "JAN", "full": FULL_A, "group_basis": "pool",
+           "console_confirmed": False, "anchor": False}
+    assert repo.insert_if_absent(row) and not repo.insert_if_absent(row)
+    assert repo.insert_if_absent({**row, "fill_key": "k2"})
+    db_session.rollback()
+    assert db_session.query(ManEventModel).count() == 0

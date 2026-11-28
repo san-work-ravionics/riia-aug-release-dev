@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date as _date
-from typing import Any
+from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
@@ -32,13 +32,16 @@ class ManClosedLegRepository(SqlRepository[ManClosedLegSchema, ManClosedLegModel
         return [self._to_schema(r) for r in rows]
 
     def replace_day(
-        self, day: _date, underlying: str, expiry_month: str, rows: list[dict[str, Any]]
+        self, day: _date, underlying: str, expiry_month: str, rows: list[dict[str, Any]],
+        prev_day: Optional[_date] = None,
     ) -> None:
         """Replace that day's ``kite_positions`` rows for underlying + month with ``rows``, commit.
 
         F47 P1: rows of another source (``order_history``, from the Console import) are kept,
-        except an ``order_history`` row of the same day + instrument as one of ``rows`` — Kite
-        wins the same day, so a leg is never counted twice.
+        except an ``order_history`` row of the same instrument as one of ``rows`` closed on
+        ``day`` or on ``prev_day`` (the previous trading day) — Kite lists a closed leg until the
+        next trading day, so this mirrors ``exists_near``'s window and a leg is never counted
+        twice (code review C2).
         """
         base = (
             self._db.query(ManClosedLegModel)
@@ -52,10 +55,18 @@ class ManClosedLegRepository(SqlRepository[ManClosedLegSchema, ManClosedLegModel
             synchronize_session=False)
         instruments = sorted({r["instrument"] for r in rows if r.get("instrument")})
         if instruments:
-            base.filter(
-                ManClosedLegModel.source == SOURCE_ORDER_HISTORY,
-                ManClosedLegModel.instrument.in_(instruments),
-            ).delete(synchronize_session=False)
+            days = [day] + ([prev_day] if prev_day and prev_day != day else [])
+            (
+                self._db.query(ManClosedLegModel)
+                .filter(
+                    ManClosedLegModel.underlying == underlying,
+                    ManClosedLegModel.expiry_month == expiry_month,
+                    ManClosedLegModel.source == SOURCE_ORDER_HISTORY,
+                    ManClosedLegModel.instrument.in_(instruments),
+                    ManClosedLegModel.closed_on.in_(days),
+                )
+                .delete(synchronize_session=False)
+            )
         self._db.add_all(
             ManClosedLegModel(
                 closed_id=str(uuid.uuid4()),

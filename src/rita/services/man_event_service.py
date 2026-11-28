@@ -85,8 +85,12 @@ def _lots(qty: Optional[int], lot_size: Optional[int]) -> Optional[float]:
 
 
 class ManEventService:
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, today: Optional[date] = None) -> None:
+        """``today`` (IST) decides which contract each month tile shows (code review C1);
+        defaults to the IST date now. ``capture_kite`` uses the date of its ``now``."""
         self._db = db
+        self._today = today or datetime.now(IST).date()
+        self._first_import: dict[str, Optional[date]] = {}
         self._repo = ManEventRepository(db)
         self._closed = ManClosedLegRepository(db)
         self._groups = ManGroupAssignmentRepository(db)
@@ -154,6 +158,7 @@ class ManEventService:
         ``bundle`` carries ``trades``, ``orders``, ``positions``, ``instruments``, ``quote``
         (``KiteResult``-like). A failed ``trades`` read skips the capture (reason + message)."""
         und, month = _norm(und), _norm(month)
+        self._today = _naive_ist(now).date()
         if und not in self._supported or month not in b.MONTHS:
             return ManEventCaptureResult(reason="unsupported_tile",
                                          message=f"{und} {month} is not a Manoeuvre tile.")
@@ -296,21 +301,27 @@ class ManEventService:
         inputs: list[b.FillIn] = []
         mains: list[ManEventSchema] = []
         flips: list[Optional[ManEventSchema]] = []
-        for base in order:
+        for k, base in enumerate(order):
             parts = fills[base]
             main = next((p for p in parts if p.fill_key == base), parts[0])
             flip = next((p for p in parts if p.fill_key == base + b.FLIP_SUFFIX), None)
             total = sum(p.qty_units or 0 for p in parts)
             signed = total if main.txn == "BUY" else -total
             inputs.append(b.FillIn(signed, main.price,
-                                   main.position_before if main.anchor else None))
+                                   main.position_before if main.anchor else None,
+                                   history_start_unknown=k == 0 and self._starts_unknown(main)))
             mains.append(main)
             flips.append(flip)
-        for main, flip, segs in zip(mains, flips, b.walk_fills(inputs)):
+        walked, flags = b.walk_fills_flagged(inputs)
+        for main, flip, segs, unknown in zip(mains, flips, walked, flags):
             if not segs:
                 continue
             seg0, r0 = segs[0]
             self._apply_segment(main, seg0, r0)
+            notes = (b.add_note(main.notes, "opening_unknown") if unknown
+                     else b.remove_note(main.notes, "opening_unknown"))
+            if notes != main.notes:
+                self._repo.update_fields(main.event_id, {"notes": notes})
             if len(segs) == 2:
                 seg1, r1 = segs[1]
                 if flip is not None:
@@ -329,6 +340,20 @@ class ManEventService:
                 if flip.roll_id:
                     self._repo.delete_roll(flip.roll_id)
                 self._repo.delete_event(flip.event_id)
+
+    def _starts_unknown(self, first: ManEventSchema) -> bool:
+        """Code review C3: the instrument's first stored fill may sit inside a position opened
+        before any stored fill — no Kite anchor, and either not a Console row or a Console row on
+        or before the user's first imported tradebook day."""
+        if first.anchor:
+            return False
+        if first.source != SOURCE_CONSOLE or not first.user_id:
+            return True
+        uid = first.user_id
+        if uid not in self._first_import:
+            self._first_import[uid] = self._trades.coverage(uid)["first_date"]
+        start = self._first_import[uid]
+        return start is None or first.event_date <= start
 
     def _apply_segment(self, e: ManEventSchema, seg: b.Segment, realised: Optional[float]) -> None:
         want = {"event_type": seg.event_type, "qty_units": seg.qty_units,
@@ -353,6 +378,9 @@ class ManEventService:
         changed = 0
         for e in fills:
             instr = e.instrument or e.full
+            # Code review C1: today's group assignments belong to the contract the tile shows
+            # now; a fill of another year's contract never takes a group from them.
+            live = b.is_live_contract(e.expiry_ym, month, self._today)
             if e.event_type == b.OPEN:
                 cycle[instr] = []
             group = e.group_id
@@ -362,7 +390,7 @@ class ManEventService:
                 res = b.resolve_group(
                     e.event_type, e.full, inherited=cycle.get(instr, []),
                     closed_leg_groups=closed.get((e.event_date, instr), []),
-                    assign=assign, lots_in_position=lots_in_pos)
+                    assign=assign if live else {}, lots_in_position=lots_in_pos)
                 if (res.group_id, res.basis, res.candidates) != (
                         e.group_id, e.group_basis, e.group_candidates):
                     gp, gpd = self._group_pnl(und, month, res.group_id, e.event_date)
@@ -428,8 +456,13 @@ class ManEventService:
     # ── F42 Console back-fill ─────────────────────────────────────────────────
     def ingest_console(self, user_id: str, period_from: Optional[date],
                        period_to: Optional[date]) -> ManEventCaptureResult:
-        """Turn the user's tradebook fills in [period_from, period_to] into events (R4, R5), then
-        resequence, regroup, fine-tune ``man_closed_legs`` and detect rolls. One commit."""
+        """Turn the user's tradebook fills up to ``period_to`` into events (R4, R5), then
+        resequence, regroup, fine-tune ``man_closed_legs`` and detect rolls. One commit.
+
+        ``period_from`` is kept for the caller's signature: earlier imported fills are read too
+        (already-stored ones are skipped by key), so a cycle opened before this file is complete
+        (code review C3). Fills of a contract other than the one the tile shows today are stored
+        as history only: no closed leg, no group from today's assignments (code review C1)."""
         if not self._cfg.console_backfill_enabled:
             return ManEventCaptureResult(reason="disabled", message="Console back-fill is off.")
         if self._cfg.console_user_ids and user_id not in self._cfg.console_user_ids:
@@ -439,7 +472,9 @@ class ManEventService:
         touched_instr: set[str] = set()
         touched_tiles: set[tuple[str, str]] = set()
         touched_keys: set[str] = set()
-        for r in self._trades.fills_in_period(user_id, period_from, period_to):
+        # Code review C3: read every stored fill up to the end of the period (earlier imports
+        # included; already-stored rows are skipped by their key) so cycles start where they did.
+        for r in self._trades.fills_in_period(user_id, None, period_to):
             trade_id = str(r.trade_id or "")
             und = _norm(r.underlying)
             typ = _norm(r.instrument_type)
@@ -537,6 +572,8 @@ class ManEventService:
             base = e.fill_key[:-len(b.FLIP_SUFFIX)] if e.fill_key.endswith(b.FLIP_SUFFIX) else e.fill_key
             if e.event_type != b.CLOSE or base not in keys or not e.instrument:
                 continue
+            if not b.is_live_contract(e.expiry_ym, month, self._today):
+                continue       # C1: man_closed_legs has no year; never feed another year's leg
             if self._closed.exists_near(und, month, e.instrument, e.event_date,
                                         cal.next_day(e.event_date)):
                 continue

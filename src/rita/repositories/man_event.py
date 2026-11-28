@@ -105,12 +105,26 @@ class ManEventRepository(SqlRepository[ManEventSchema, ManEventModel]):
         if self.get_by_fill_key(row["fill_key"]) is not None:
             return False
         data = {"event_id": str(uuid.uuid4()), **row}
+        self._ensure_outer_transaction()
         try:
             with self._db.begin_nested():
                 self._db.add(_M(**data))
         except IntegrityError:
             return False                       # savepoint rolled back; the run continues
         return True
+
+    def _ensure_outer_transaction(self) -> None:
+        """Code review C4: pysqlite opens a transaction only before DML, so a SAVEPOINT issued
+        first would itself start the transaction and its RELEASE would COMMIT it — a failed run's
+        rollback could then not undo earlier inserts. Emit BEGIN on the DBAPI connection when it
+        is not in a transaction yet, so SAVEPOINTs nest inside the run's one outer transaction.
+        No-op on other databases (PostgreSQL savepoints nest correctly)."""
+        conn = self._db.connection()
+        if conn.dialect.name != "sqlite":
+            return
+        raw = getattr(conn.connection, "dbapi_connection", None)
+        if raw is not None and not getattr(raw, "in_transaction", True):
+            conn.exec_driver_sql("BEGIN")
 
     def update_fields(self, event_id: str, fields: dict[str, Any]) -> None:
         if not fields:
