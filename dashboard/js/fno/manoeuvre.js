@@ -5,7 +5,7 @@ import { t } from '../shared/i18n.js';
 import { state } from './state.js';
 import { fmtPnl, pnlClass } from './utils.js';
 import { apiBase } from './api.js';
-import { fetchManoeuvreLive, liveLegsToRows, renderLiveStrip, renderLiveBreakdown } from './manoeuvre-live.js';
+import { fetchManoeuvreLiveAll, liveLegsToRows } from './manoeuvre-live.js';
 import { loadKiteStatus } from './kite-session.js';
 
 // HTML-escape for labels that may come from Kite data (F46 review C1).
@@ -34,27 +34,27 @@ let manPnlHistory    = [];
 let _manDrag         = null;
 let _manSparkCharts  = {};
 
-// ── F46 P2: live view state (Refresh from Zerodha) ────────────────────────────
+// ── F46 P2: live data (Refresh from Zerodha) ─────────────────────────────────
 // Live legs are kept HERE, not written into state.positions, so the other FnO sections
-// (Overview, Positions, R:R, Risk, expiry pills) never see Kite rows (A5). manPositions()
-// overlays them on state.positions for the und+month they were fetched for. When
-// state.positions is replaced by a reload (initApp / Paper-Live toggle) the overlay is
-// dropped and the strip shows man.live_stale.
-let manLive        = null;   // { und, exp, data }  — last live response for und+exp
-let _manLiveRows   = [];     // liveLegsToRows(data) for manLive.und + manLive.exp
+// (Overview, Positions, R:R, Risk, expiry pills) never see Kite rows. manPositions() overlays
+// them on state.positions for every und+month tile the refresh returned. When state.positions
+// is replaced by a reload (initApp / Paper-Live toggle) the overlay is dropped.
+let _manLiveByKey  = {};     // 'NIFTY|DEC' → liveLegsToRows(view) for each available view
 let _manLivePosRef = null;   // state.positions identity when the live rows were fetched
-let _manLiveSeq    = 0;
 let _manLiveBusy   = false;
 
 function _manLiveFresh() {
-  return !!manLive && manLive.data && manLive.data.available && _manLivePosRef === state.positions;
+  return _manLivePosRef !== null && _manLivePosRef === state.positions;
 }
 
-// Positions seen by the Manoeuvre page: DB rows, with live legs replacing und+exp when fresh.
+// Positions seen by the Manoeuvre page: DB rows, with live legs replacing each refreshed und+exp.
 function manPositions() {
   if (!_manLiveFresh()) return state.positions;
-  const { und, exp } = manLive;
-  return state.positions.filter(p => !(p.und === und && p.exp === exp)).concat(_manLiveRows);
+  const keys = Object.keys(_manLiveByKey);
+  if (!keys.length) return state.positions;
+  const live = new Set(keys);
+  return state.positions.filter(p => !live.has(p.und + '|' + p.exp))
+    .concat(...keys.map(k => _manLiveByKey[k]));
 }
 
 // ── NSE Expiry Logic ──────────────────────────────────────────────────────────
@@ -239,7 +239,6 @@ export async function manSelectTile(und, month) {
   renderTabStrip();
   renderActiveGroupCard();
   renderPool();
-  renderLiveSection();
 }
 
 // ── Section 2: Tab Strip + Group Cards ────────────────────────────────────────
@@ -798,89 +797,59 @@ export async function initManoeuvre() {
   renderTabStrip();
   renderActiveGroupCard();
   renderPool();
-  renderLiveSection();
 
   manAutoSnapshot();
 }
 
 // ── F46 P2: Refresh from Zerodha ──────────────────────────────────────────────
-// Manual, read-only. Replaces the selected und+month's rows on this page only (manPositions);
-// group assignments hold because live legs carry the same `full` (lotKey) as DB rows.
+// Manual, read-only. One Kite read fills every month tile; the live legs replace that
+// und+month's rows on this page only (manPositions). Group assignments hold because live legs
+// carry the same `full` (lotKey) as DB rows. Outcome text goes in the Zerodha chip note.
+const _LIVE_LOGIN_REASONS = {
+  not_configured: 'man.live_reason_not_configured',
+  not_logged_in:  'man.live_reason_not_logged_in',
+  token_expired:  'man.live_reason_token_expired',
+};
+
+function _manLiveNote(text) {
+  const el = document.getElementById('man-kite-chip-note');
+  if (el) el.textContent = text || '';
+}
+
 export async function manRefreshLive() {
   if (_manLiveBusy) return;
-  const und = manSelectedUnd;
-  const exp = manSelectedMonth;
-  const monthIdx1 = MONTH_NAMES.indexOf((exp || '').toUpperCase()) + 1;
-  if (!und || monthIdx1 < 1) { alert(t('man.alert_select_month')); return; }
-  const seq = ++_manLiveSeq;
   _manLiveBusy = true;
   const btn = document.getElementById('man-live-refresh-btn');
   if (btn) { btn.disabled = true; btn.textContent = t('man.live_refreshing'); }
-  renderLiveStrip(null, { busy: true });
-  renderLiveBreakdown([]);
+  _manLiveNote('');
   try {
-    const data = await fetchManoeuvreLive(und, monthIdx1);
-    if (seq !== _manLiveSeq) return;
-    manLive = { und, exp, data: data || { available: false, reason: 'kite_error', message: t('man.live_error') } };
-    if (data && data.available) {
-      _manLiveRows   = liveLegsToRows(data);
+    const monthIdxs = manActiveMonths().map(m => MONTH_NAMES.indexOf(m) + 1);
+    const data = await fetchManoeuvreLiveAll(monthIdxs);
+    const views = (data && Array.isArray(data.views)) ? data.views : [];
+    const byKey = {};
+    for (const v of views) {
+      if (v && v.available && v.exp) byKey[v.underlying + '|' + v.exp] = liveLegsToRows(v);
+    }
+    if (Object.keys(byKey).length) {
+      _manLiveByKey  = byKey;
       _manLivePosRef = state.positions;
+      const d = new Date(data.fetched_at);
+      _manLiveNote(t('man.live_refreshed') + ' ' + (isNaN(d.getTime()) ? '' : d.toLocaleTimeString()));
     } else {
-      _manLiveRows   = [];
-      _manLivePosRef = null;
-      if (data && (data.reason === 'token_expired' || data.reason === 'not_logged_in')) loadKiteStatus();
+      const first = views.find(v => v && v.reason) || {};
+      _manLiveNote(_LIVE_LOGIN_REASONS[first.reason] ? t(_LIVE_LOGIN_REASONS[first.reason])
+                                                     : (first.message || t('man.live_error')));
+      if (first.reason === 'token_expired' || first.reason === 'not_logged_in') loadKiteStatus();
     }
   } catch (e) {
-    if (seq !== _manLiveSeq) return;
-    manLive = { und, exp, data: { available: false, reason: 'kite_error', message: t('man.live_error') } };
-    _manLiveRows   = [];
-    _manLivePosRef = null;
+    _manLiveNote(t('man.live_error'));
   } finally {
     _manLiveBusy = false;
     if (btn) { btn.disabled = false; btn.textContent = t('man.live_refresh_btn'); }
-    // Re-render whatever is selected now (a tile switch mid-refresh shows the hint, not stale data).
     renderMonthTiles();
     renderTabStrip();
     renderActiveGroupCard();
     renderPool();
-    renderLiveSection();
-  }
-}
-
-// Live strip + per-group breakdown for the selected tile (A2: rows built here, where
-// MAN_GROUPS / manGroupEffective / manAssign live).
-function renderLiveSection() {
-  try {
-    if (!manLive || manLive.und !== manSelectedUnd || manLive.exp !== manSelectedMonth) {
-      renderLiveStrip(null);
-      renderLiveBreakdown([]);
-      return;
-    }
-    const data = manLive.data;
-    const stale = !!(data && data.available) && _manLivePosRef !== state.positions;
-    if (!data || !data.available || stale) {
-      renderLiveStrip(data, { stale });
-      renderLiveBreakdown([]);
-      return;
-    }
-    const lots = _manLiveRows.flatMap(manLots);
-    const lotKeys = new Set(lots.map(l => l.lotKey));
-    const hiddenAssign = Object.keys(manAssign).filter(k => !lotKeys.has(k)).length;
-    renderLiveStrip(data, { hiddenAssign });
-    const mk = (id, name, icon, ls) => ({
-      id, name, icon,
-      lots:   ls.length,
-      pnlNow: ls.reduce((s, l) => s + l.lotPnl, 0),
-      pnlExp: ls.some(l => l.lotPnlExp == null) ? null : ls.reduce((s, l) => s + l.lotPnlExp, 0),
-    });
-    const groupIds = new Set(MAN_GROUPS.map(g => g.id));
-    const rows = MAN_GROUPS.map(g =>
-      mk(g.id, manGroupEffective(g.id).name, g.icon, lots.filter(l => manAssign[l.lotKey] === g.id)));
-    rows.push(mk('unassigned', t('man.live_unassigned'), '·', lots.filter(l => !groupIds.has(manAssign[l.lotKey]))));
-    renderLiveBreakdown(rows);
-  } catch (e) {
-    renderLiveStrip({ available: false, reason: 'kite_error', message: t('man.live_error') });
-    renderLiveBreakdown([]);
   }
 }
 

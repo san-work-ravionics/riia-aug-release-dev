@@ -79,3 +79,10 @@ class ManoeuvreLiveResponse(BaseModel):
     legs: list[ManoeuvreLiveLeg] = Field(default_factory=list)
     totals: ManoeuvreLiveTotals = Field(default_factory=ManoeuvreLiveTotals)
     notes: list[str] = Field(default_factory=list)
+
+
+class ManoeuvreLiveAllResponse(BaseModel):
+    """GET /manoeuvre/live-all — one Kite read (positions, NFO master, all index quotes) built into
+    one ManoeuvreLiveResponse per supported underlying × requested month (the Manoeuvre tiles)."""
+    fetched_at: str
+    views: list[ManoeuvreLiveResponse] = Field(default_factory=list)
