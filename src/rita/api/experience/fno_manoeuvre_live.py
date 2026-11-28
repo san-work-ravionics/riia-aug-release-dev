@@ -55,12 +55,12 @@ def get_manoeuvre_live(
     now = datetime.now(IST)
     index_symbol = get_settings().integrations.kite_index_quote_symbols.get(underlying)
     positions = instruments = quote = None
-    if index_symbol is not None:            # A10: unsupported underlying → no Kite call at all
-        positions = client.positions()
-        if positions.ok:
-            instruments = client.instruments_nfo()
-            quote = client.quote([index_symbol])
-    try:
+    try:  # review C5: client calls inside the try too, so "always 200" holds on its own
+        if index_symbol is not None:            # A10: unsupported underlying → no Kite call at all
+            positions = client.positions()
+            if positions.ok:
+                instruments = client.instruments_nfo()
+                quote = client.quote([index_symbol])
         return build_manoeuvre_live_payload(
             underlying=underlying, expiry_month=expiry_month, today=now.date(), fetched_at=now,
             index_symbol=index_symbol, positions=positions, instruments=instruments, quote=quote,

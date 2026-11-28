@@ -4,8 +4,9 @@ GET /api/v1/experience/fno/manoeuvre/live → ManoeuvreLiveResponse (Experience,
 
 Built field by field by ``services/fno_manoeuvre_live_service.py`` — never a passthrough of
 Kite rows, so no Kite field the UI does not need (and no token material) can reach the browser.
-``ManoeuvreLiveLeg`` carries every key of ``api/v1/portfolio._position_to_row`` (so the live rows
-can sit in the FnO ``state.positions`` list) plus the live extras. Field names are read verbatim
+``ManoeuvreLiveLeg`` carries every key of ``api/v1/portfolio._position_to_row`` (same shape as
+DB rows; the Manoeuvre page overlays them via ``manPositions()`` and never writes them into
+the shared FnO ``state.positions`` list) plus the live extras. Field names are read verbatim
 by ``dashboard/js/fno/manoeuvre-live.js`` and ``manoeuvre.js``.
 """
 from __future__ import annotations

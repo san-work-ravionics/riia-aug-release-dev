@@ -8,6 +8,10 @@ import { apiBase } from './api.js';
 import { fetchManoeuvreLive, liveLegsToRows, renderLiveStrip, renderLiveBreakdown } from './manoeuvre-live.js';
 import { loadKiteStatus } from './kite-session.js';
 
+// HTML-escape for labels that may come from Kite data (F46 review C1).
+const _escHtml = s => String(s ?? '').replace(/[&<>"']/g,
+  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
 // ── Constants ─────────────────────────────────────────────────────────────────
 const MAN_STORE_PFX = 'rita_man_v7_';   // + und_month key e.g. rita_man_v7_NIFTY_APR
 const MAN_LOT = { NIFTY: 65, BANKNIFTY: 30 };
@@ -296,7 +300,7 @@ function renderGroupCard(gid, eff) {
           ${lot.und === 'BANKNIFTY' ? 'BNK' : lot.und}
         </span>
         ${lotBadge}
-        <span style="font-family:var(--fm);font-size:11px;font-weight:500;">${lot.full}</span>
+        <span style="font-family:var(--fm);font-size:11px;font-weight:500;">${_escHtml(lot.full)}</span>
       </td>
       <td><span class="exp-badge ${lot.exp.toLowerCase()}">${lot.exp}</span></td>
       <td><span class="side-badge ${lot.side.toLowerCase()}">${lot.side}</span></td>
@@ -660,7 +664,7 @@ function renderPool() {
       </span>
       ${lotBadge}
       <span style="font-family:var(--fm);font-size:10px;font-weight:500;flex:1;min-width:0;
-                   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${lot.full}</span>
+                   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${_escHtml(lot.full)}</span>
       <span class="inst-badge ${lot.type.toLowerCase()}" style="flex-shrink:0;font-size:9px;padding:1px 4px;">${lot.type}</span>
       <span class="side-badge ${lot.side.toLowerCase()}" style="flex-shrink:0;font-size:9px;padding:1px 4px;">${lot.side === 'Long' ? 'L' : 'S'}</span>
       <span class="${pnlClass(lot.lotPnl)}" style="font-family:var(--fm);font-size:10px;flex-shrink:0;">${fmtPnl(lot.lotPnl)}</span>
