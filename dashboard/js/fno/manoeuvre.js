@@ -137,13 +137,22 @@ function manGroupEffective(gid, groupState = manGroupState) {
   };
 }
 
+// ── P&L sums ──────────────────────────────────────────────────────────────────
+// C2: a live leg can arrive without a P&L from Kite (pnl null). A sum that includes one is
+// unknown (null → shown as '—'), never counted as 0. An empty list sums to 0.
+function manNowSum(values) {
+  return values.some(v => v == null) ? null : values.reduce((s, v) => s + v, 0);
+}
+const manPnlCell = v => (v == null ? '—' : fmtPnl(v));
+const manPnlCls  = v => (v == null ? '' : pnlClass(v));
+
 // ── Lot Expansion ─────────────────────────────────────────────────────────────
 function manLots(p) {
   // F46 P2: live legs use Kite's lot size (or the whole qty as one lot when unknown);
   // DB rows keep MAN_LOT exactly as before. lotKey format is unchanged for both.
   const lotSz = p.live ? (p.lot_size || p.qty || 1) : (MAN_LOT[p.und] || 1);
   const nLots = Math.max(1, Math.round(p.qty / lotSz));
-  const pnlPerLot = p.pnl / nLots;
+  const pnlPerLot = p.pnl == null ? null : p.pnl / nLots;
   const lotPnlExp = p.pnl_at_expiry != null ? p.pnl_at_expiry / nLots : null;
   return Array.from({ length: nLots }, (_, i) => ({
     ...p,
@@ -170,7 +179,7 @@ function manPayoff(lot, price) {
 export function renderMonthTiles() {
   const months = manActiveMonths();
   const pnlByMonthUnd = (und, exp) =>
-    manPositions().filter(p => p.und === und && p.exp === exp).reduce((s, p) => s + p.pnl, 0);
+    manNowSum(manPositions().filter(p => p.und === und && p.exp === exp).map(p => p.pnl));
   const cntByMonthUnd = (und, exp) =>
     manPositions().filter(p => p.und === und && p.exp === exp).length;
 
@@ -190,8 +199,8 @@ export function renderMonthTiles() {
                        text-transform:uppercase;letter-spacing:.06em;">${undLabel}</span>
           <span class="exp-badge ${exp.toLowerCase()}">${exp}</span>
         </div>
-        <div class="kpi-value ${isEmpty ? '' : pnlClass(pnl)}" style="font-size:18px;">
-          ${isEmpty ? '—' : fmtPnl(pnl)}
+        <div class="kpi-value ${isEmpty ? '' : manPnlCls(pnl)}" style="font-size:18px;">
+          ${isEmpty ? '—' : manPnlCell(pnl)}
         </div>
         <div class="kpi-sub">${cnt} position${cnt !== 1 ? 's' : ''}${isSelected ? ' · ' + t('man.selected') : ''}</div>
       </div>`;
@@ -276,7 +285,7 @@ function manTileTotals(und, month, setup) {
     return {
       id:            g.id,
       name:          eff.name,
-      pnl_now:       gLots.reduce((s, lot) => s + lot.lotPnl, 0),
+      pnl_now:       manNowSum(gLots.map(lot => lot.lotPnl)),
       pnl_at_expiry: manSumExp(gLots),
       sl_pnl:        sumAt('sl'),
       target_pnl:    sumAt('target'),
@@ -286,14 +295,14 @@ function manTileTotals(und, month, setup) {
   const total = {
     id:            'total',
     name:          null,
-    pnl_now:       allLots.reduce((s, lot) => s + lot.lotPnl, 0),
+    pnl_now:       manNowSum(allLots.map(lot => lot.lotPnl)),
     pnl_at_expiry: manSumExp(allLots),
     sl_pnl:        null,
     target_pnl:    null,
     lot_count:     allLots.length,
   };
   const pooled = allLots.filter(lot => !MAN_GROUPS.some(g => g.id === setup.assign[lot.lotKey]));
-  return { groups, total, pool: { pnl_now: pooled.reduce((s, lot) => s + lot.lotPnl, 0),
+  return { groups, total, pool: { pnl_now: manNowSum(pooled.map(lot => lot.lotPnl)),
                                   pnl_at_expiry: manSumExp(pooled), lot_count: pooled.length } };
 }
 
@@ -301,13 +310,16 @@ function manTileTotals(und, month, setup) {
 async function manRecordHistory(und, month, setup, notes) {
   const { groups, total } = manTileTotals(und, month, setup);
   if (!total.lot_count) return false;
+  // C2: a tile whose total is unknown records nothing today; groups with an unknown P&L are left out.
+  if (total.pnl_now == null) throw new Error(t('man.history_missing_pnl'));
   const round = v => (v == null ? null : Math.round(v));
   const pt = p => ({ ...p, pnl_now: round(p.pnl_now), pnl_at_expiry: round(p.pnl_at_expiry),
                      sl_pnl: round(p.sl_pnl), target_pnl: round(p.target_pnl) });
   const res = await fetch(apiBase() + '/api/v1/portfolio/man-pnl-history', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ month, und, groups: groups.map(pt), total: pt(total), notes: notes || null }),
+    body: JSON.stringify({ month, und, groups: groups.filter(g => g.pnl_now != null).map(pt),
+                           total: pt(total), notes: notes || null }),
   });
   if (!res.ok) throw new Error(await res.text());
   return true;
@@ -347,7 +359,7 @@ function renderGroupCard(gid, eff) {
         : lot.avg.toFixed(2)}</td>
       <td class="${pnlSL  != null && pnlSL  >= 0 ? 'pos' : 'neg'} val">${pnlSL  != null ? fmtPnl(pnlSL)  : '—'}</td>
       <td class="${pnlTgt != null && pnlTgt >= 0 ? 'pos' : 'neg'} val">${pnlTgt != null ? fmtPnl(pnlTgt) : '—'}</td>
-      <td class="${pnlClass(lot.lotPnl)} val">${fmtPnl(lot.lotPnl)}</td>
+      <td class="${manPnlCls(lot.lotPnl)} val">${manPnlCell(lot.lotPnl)}</td>
       <td class="${lot.lotPnlExp != null ? pnlClass(lot.lotPnlExp) : ''} val">${lot.lotPnlExp != null ? fmtPnl(lot.lotPnlExp) : '—'}</td>
       <td style="text-align:center;padding:3px 6px;">
         <button onclick="manRemove('${lot.lotKey}')"
@@ -373,7 +385,7 @@ function renderGroupCard(gid, eff) {
 
   const totSL  = gLots.reduce((s, lot) => { const v = ((state.scenarioLevels[lot.und] || {})[eff.view] || {}).sl;     return v != null ? s + manPayoff(lot, v) : s; }, 0);
   const totTgt = gLots.reduce((s, lot) => { const v = ((state.scenarioLevels[lot.und] || {})[eff.view] || {}).target; return v != null ? s + manPayoff(lot, v) : s; }, 0);
-  const totNow = gLots.reduce((s, lot) => s + lot.lotPnl, 0);
+  const totNow = manNowSum(gLots.map(lot => lot.lotPnl));
   // F46 P2: group "At expiry" total only when every lot has a value (live legs with a spot).
   const hasExp = gLots.length > 0 && gLots.every(lot => lot.lotPnlExp != null);
   const totExp = hasExp ? gLots.reduce((s, lot) => s + lot.lotPnlExp, 0) : null;
@@ -420,7 +432,7 @@ function renderGroupCard(gid, eff) {
             ${gLots.length ? `
               <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.at_sl')}&nbsp;<span class="${totSL >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totSL)}</span></span>
               <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.at_tgt')}&nbsp;<span class="${totTgt >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totTgt)}</span></span>
-              <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.now_lbl')}&nbsp;<span class="${totNow >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totNow)}</span></span>
+              <span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.now_lbl')}&nbsp;<span class="${manPnlCls(totNow)}" style="font-weight:600;">${manPnlCell(totNow)}</span></span>
               ${hasExp ? `<span style="font-family:var(--fm);font-size:10px;color:var(--t3);">${t('man.exp_lbl')}&nbsp;<span class="${totExp >= 0 ? 'pos' : 'neg'}" style="font-weight:600;">${fmtPnl(totExp)}</span></span>` : ''}
             ` : ''}
             <button class="man-view-btn" onclick="manToggleView('${gid}')">${isBull ? t('man.bear_view_btn') : t('man.bull_view_btn')}</button>
@@ -642,7 +654,7 @@ function renderPool() {
                    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${_escHtml(lot.full)}</span>
       <span class="inst-badge ${lot.type.toLowerCase()}" style="flex-shrink:0;font-size:9px;padding:1px 4px;">${lot.type}</span>
       <span class="side-badge ${lot.side.toLowerCase()}" style="flex-shrink:0;font-size:9px;padding:1px 4px;">${lot.side === 'Long' ? 'L' : 'S'}</span>
-      <span class="${pnlClass(lot.lotPnl)}" style="font-family:var(--fm);font-size:10px;flex-shrink:0;">${fmtPnl(lot.lotPnl)}</span>
+      <span class="${manPnlCls(lot.lotPnl)}" style="font-family:var(--fm);font-size:10px;flex-shrink:0;">${manPnlCell(lot.lotPnl)}</span>
     </div>`;
   }
 
@@ -746,7 +758,7 @@ export function manSaveCsv() {
       const pnlTgt = sc_.target != null ? manPayoff(lot, sc_.target).toFixed(0) : '';
       rowData.push([today, manSelectedMonth, eff.name, eff.view.toUpperCase(),
         lot.instrument, 'L'+lot.lotIdx, lot.und, lot.exp, lot.type, lot.side,
-        lot.lotSz, lot.avg.toFixed(2), pnlSL, pnlTgt, lot.lotPnl.toFixed(0)]);
+        lot.lotSz, lot.avg.toFixed(2), pnlSL, pnlTgt, lot.lotPnl == null ? '' : lot.lotPnl.toFixed(0)]);
     }
   }
   if (!rowData.length) { alert(t('man.alert_no_lots')); return; }
