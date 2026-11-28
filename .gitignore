@@ -15,6 +15,9 @@ aws-creds.txt
 # Source files that mention "token" in their name but contain no secrets:
 !src/rita/schemas/token_forecast.py
 !alembic/versions/a3f9c1e82b5d_add_actual_tokens_total.py
+# F46: Kite credentials + daily session file (also matched above; listed explicitly).
+zerodha-api-key.env
+zerodha-access-token.json*
 
 # ── Model artifacts (built by pipeline on EC2, never deployed via git) ────────
 models/**/*.zip

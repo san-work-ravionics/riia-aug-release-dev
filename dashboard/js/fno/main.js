@@ -52,6 +52,7 @@ import {
   manSaveCsv,
   manSaveSnapshot,
 } from './manoeuvre.js';
+import { loadKiteStatus, kiteLogin, kiteHandleLoginReturn } from './kite-session.js';
 
 // ── Window bindings for inline onclick= attributes ────────────────────────────
 // Navigation / filter
@@ -148,6 +149,11 @@ _sectionLoaders['hedge-advisor'] = _hwAlias('recommendation');
 _sectionLoaders['equity-hedge'] = _hwAlias('recommendation');
 _sectionLoaders['portfolio-hedge'] = _hwAlias('exposure');
 
+// F46 P1 — Zerodha (Kite) daily login chip on the Manoeuvre page
+_sectionLoaders['manoeuvre'] = loadKiteStatus;
+window.kiteLogin = kiteLogin;
+window.loadKiteStatus = loadKiteStatus;
+
 // Study — Rolling Futures Backtest
 _sectionLoaders['study'] = loadStudy;
 
@@ -209,6 +215,7 @@ window.addEventListener('load', async () => {
   await ensureDevToken();
   initNav();
   initApp('real');
+  kiteHandleLoginReturn();   // F46: back from Zerodha → open Manoeuvre, show outcome, strip query
   checkStatus();
   loadPortfolioHedge();
   // Poll API status every 30s

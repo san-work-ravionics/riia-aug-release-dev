@@ -1,0 +1,427 @@
+"""F46 Phase 1 — read-only Kite Connect REST client (direct, plain httpx; no kiteconnect SDK).
+
+Separate from ``kite_middleware_client.py`` (the F39/F42 ``fno-margin-fetch`` client), which is
+unchanged. This module talks to ``settings.integrations.kite_api_base_url`` with the user's own
+API key and the daily access token from ``KiteSessionFileRepo``.
+
+READ-ONLY by construction:
+  * ``_get`` only accepts paths in ``_ALLOWED_GET_PATHS`` (positions, quote, NFO instruments);
+  * the only POST is ``/session/token`` (the daily request_token -> access_token exchange);
+  * there are no order place/modify/cancel methods.
+
+Never raises: every public method returns ``KiteResult(data, reason, message)`` where ``reason``
+is ``None`` on success or one of ``not_configured / not_logged_in / token_expired / kite_error /
+unreachable``.
+
+Secret hygiene: the ``Authorization: token <api_key>:<access_token>`` header is built per call
+and never stored on ``self`` or logged. Logs carry path / HTTP status / reason / Kite error_type /
+exception class only. Kite error messages are redacted and truncated before they are returned.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import re
+import threading
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any, Callable, Optional, Sequence
+from urllib.parse import quote as _urlquote
+
+import httpx
+import structlog
+
+from rita.config import get_settings
+from rita.repositories.kite_session_file import IST, KiteSessionFileRepo, KiteStoredSession
+from rita.services.kite_credentials import KiteCredentials, load_kite_credentials
+
+log = structlog.get_logger()
+
+# ── Reasons ───────────────────────────────────────────────────────────────────
+REASON_NOT_CONFIGURED = "not_configured"
+REASON_NOT_LOGGED_IN = "not_logged_in"
+REASON_TOKEN_EXPIRED = "token_expired"
+REASON_KITE_ERROR = "kite_error"
+REASON_UNREACHABLE = "unreachable"
+
+# Session states (session_state().status)
+STATE_LOGGED_IN = "logged_in"
+
+_MSG = {
+    REASON_NOT_CONFIGURED: "Kite API key/secret not set (KITE_API_KEY / KITE_API_SECRET in the "
+                           "environment or the local key file).",
+    REASON_NOT_LOGGED_IN: "Not logged in to Zerodha today.",
+    REASON_TOKEN_EXPIRED: "Zerodha session expired. Log in to Zerodha again.",
+    REASON_UNREACHABLE: "Kite API unreachable.",
+}
+_PLAN_MESSAGE = ("Kite refused this request (permission). Market quotes and instruments need a "
+                 "paid Kite Connect plan.")
+
+# ── Read-only allow-list ──────────────────────────────────────────────────────
+_PATH_POSITIONS = "/portfolio/positions"
+_PATH_QUOTE = "/quote"
+_PATH_INSTRUMENTS_NFO = "/instruments/NFO"
+_ALLOWED_GET_PATHS = frozenset({_PATH_POSITIONS, _PATH_QUOTE, _PATH_INSTRUMENTS_NFO})
+_SESSION_TOKEN_PATH = "/session/token"   # the ONLY POST
+
+_KITE_VERSION = "3"
+_QUOTE_SYMBOL_RE = re.compile(r"^[A-Z]+:[A-Z0-9 &\-]+$")
+_MAX_QUOTE_SYMBOLS = 500          # Kite's documented /quote limit
+_INSTRUMENTS_FAIL_BACKOFF_S = 60.0
+_MAX_MESSAGE_CHARS = 200
+_LONG_OPAQUE_RE = re.compile(r"[A-Za-z0-9]{20,}")
+
+_INT_FIELDS = ("instrument_token", "exchange_token", "lot_size")
+_FLOAT_FIELDS = ("last_price", "strike", "tick_size")
+
+
+@dataclass(frozen=True)
+class KiteResult:
+    data: Any = None
+    reason: Optional[str] = None
+    message: Optional[str] = None
+
+    @property
+    def ok(self) -> bool:
+        return self.reason is None
+
+
+@dataclass(frozen=True)
+class KiteSessionState:
+    status: str                         # logged_in | not_logged_in | token_expired | not_configured
+    login_date: Optional[date] = None
+    logged_in_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+
+
+# ── Process-wide state (instances are cheap and created per request) ──────────
+_state_lock = threading.Lock()
+_expired_sessions: set[str] = set()     # saved_at ISO of sessions Kite rejected (403 TokenException)
+_instruments_cache: dict[str, Any] = {"date": None, "data": None, "fail_until": 0.0}
+
+
+def _session_key(session: KiteStoredSession) -> str:
+    return session.saved_at.isoformat()
+
+
+def _mark_expired(session: KiteStoredSession) -> None:
+    with _state_lock:
+        _expired_sessions.add(_session_key(session))
+
+
+def _is_flagged(session: KiteStoredSession) -> bool:
+    with _state_lock:
+        return _session_key(session) in _expired_sessions
+
+
+def _clear_expired_flags() -> None:
+    with _state_lock:
+        _expired_sessions.clear()
+
+
+def reset_process_state() -> None:
+    """Clear the expired-session flags and the instruments cache (new login / tests)."""
+    with _state_lock:
+        _expired_sessions.clear()
+        _instruments_cache.update({"date": None, "data": None, "fail_until": 0.0})
+
+
+def session_expires_at(saved_at: datetime, expiry_hour_ist: int) -> datetime:
+    """Kite tokens die at ``expiry_hour_ist``:00 IST. Login before that hour expires the same
+    day; at/after it, the next day."""
+    local = saved_at.astimezone(IST)
+    cutoff = local.replace(hour=expiry_hour_ist, minute=0, second=0, microsecond=0)
+    return cutoff if local < cutoff else cutoff + timedelta(days=1)
+
+
+def _now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+class KiteClient:
+    """Read-only Kite Connect REST client. See the module docstring for the guarantees."""
+
+    def __init__(
+        self,
+        credentials_loader: Callable[[], Optional[KiteCredentials]],
+        session_repo: KiteSessionFileRepo,
+        transport: Optional[httpx.BaseTransport] = None,
+        *,
+        now: Callable[[], datetime] = _now_ist,
+    ) -> None:
+        cfg = get_settings().integrations
+        self._load_credentials = credentials_loader
+        self._repo = session_repo
+        self._transport = transport
+        self._now = now
+        self._base_url = cfg.kite_api_base_url.rstrip("/")
+        self._login_url = cfg.kite_login_url
+        self._timeout = cfg.kite_timeout_seconds
+        self._instruments_timeout = cfg.kite_instruments_timeout_seconds
+        self._expiry_hour = cfg.kite_session_expiry_hour_ist
+
+    @classmethod
+    def from_settings(cls, transport: Optional[httpx.BaseTransport] = None) -> "KiteClient":
+        return cls(load_kite_credentials, KiteSessionFileRepo.from_settings(), transport)
+
+    # ── Session / login ───────────────────────────────────────────────────────
+    def is_configured(self) -> bool:
+        return self._load_credentials() is not None
+
+    def login_url(self, state: str) -> Optional[str]:
+        """Kite login URL carrying ``redirect_params=rita_state=<state>`` (URL-encoded), or
+        ``None`` when not configured. The api_key is a public identifier in this URL."""
+        creds = self._load_credentials()
+        if creds is None:
+            return None
+        redirect_params = _urlquote(f"rita_state={state}", safe="")
+        return (f"{self._login_url}?v={_KITE_VERSION}&api_key={_urlquote(creds.api_key, safe='')}"
+                f"&redirect_params={redirect_params}")
+
+    def session_state(self) -> KiteSessionState:
+        """Local-only view of the stored session (no network)."""
+        if self._load_credentials() is None:
+            return KiteSessionState(status=REASON_NOT_CONFIGURED)
+        session = self._repo.load()
+        if session is None:
+            return KiteSessionState(status=REASON_NOT_LOGGED_IN)
+        expires_at = session_expires_at(session.saved_at, self._expiry_hour)
+        expired = self._now().astimezone(IST) >= expires_at or _is_flagged(session)
+        return KiteSessionState(
+            status=REASON_TOKEN_EXPIRED if expired else STATE_LOGGED_IN,
+            login_date=session.login_date,
+            logged_in_at=session.saved_at,
+            expires_at=expires_at,
+        )
+
+    def exchange_request_token(self, request_token: str) -> KiteResult:
+        """POST /session/token (checksum = sha256(api_key + request_token + api_secret)) and store
+        the access token via the session repo. The result never carries the token."""
+        creds = self._load_credentials()
+        if creds is None:
+            return KiteResult(reason=REASON_NOT_CONFIGURED, message=_MSG[REASON_NOT_CONFIGURED])
+        secret = creds.api_secret.get_secret_value()
+        checksum = hashlib.sha256((creds.api_key + request_token + secret).encode("utf-8")).hexdigest()
+        url = self._base_url + _SESSION_TOKEN_PATH
+        try:
+            with httpx.Client(transport=self._transport, timeout=self._timeout) as client:
+                resp = client.post(
+                    url,
+                    data={"api_key": creds.api_key, "request_token": request_token, "checksum": checksum},
+                    headers={"X-Kite-Version": _KITE_VERSION},
+                )
+        except httpx.RequestError as exc:
+            log.warning("kite.request_failed", path=_SESSION_TOKEN_PATH, reason=REASON_UNREACHABLE,
+                        error=type(exc).__name__)
+            return KiteResult(reason=REASON_UNREACHABLE, message=_MSG[REASON_UNREACHABLE])
+        except Exception as exc:  # never raise
+            log.warning("kite.request_failed", path=_SESSION_TOKEN_PATH, reason=REASON_KITE_ERROR,
+                        error=type(exc).__name__)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Kite request failed.")
+
+        payload, err = self._parse_json(resp, _SESSION_TOKEN_PATH, None, secrets=(request_token, secret))
+        if err is not None:
+            return err
+        data = payload.get("data") if isinstance(payload, dict) else None
+        access_token = data.get("access_token") if isinstance(data, dict) else None
+        if not isinstance(access_token, str) or not access_token:
+            log.warning("kite.bad_payload", path=_SESSION_TOKEN_PATH, status=resp.status_code,
+                        reason=REASON_KITE_ERROR)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Kite returned no session.")
+        try:
+            stored = self._repo.save(access_token, self._now())
+        except OSError as exc:
+            log.warning("kite.session_save_failed", reason=REASON_KITE_ERROR, error=type(exc).__name__)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Could not store the Kite session.")
+        _clear_expired_flags()
+        log.info("kite.login_exchanged", login_date=stored.login_date.isoformat())
+        return KiteResult(data={"login_date": stored.login_date.isoformat(),
+                                "saved_at": stored.saved_at.isoformat()})
+
+    # ── Read-only data calls ──────────────────────────────────────────────────
+    def positions(self) -> KiteResult:
+        """GET /portfolio/positions → ``data`` = Kite's ``{"net": [...], "day": [...]}``."""
+        return self._get_json(_PATH_POSITIONS)
+
+    def quote(self, symbols: Sequence[str]) -> KiteResult:
+        """GET /quote?i=EXCHANGE:SYMBOL… (validated, at most 500) → ``data`` = Kite's quote map."""
+        try:
+            syms = [] if isinstance(symbols, str) else list(symbols or [])
+        except TypeError:
+            syms = []
+        if not syms:
+            return KiteResult(reason=REASON_KITE_ERROR, message="No instrument symbols given.")
+        if len(syms) > _MAX_QUOTE_SYMBOLS:
+            return KiteResult(reason=REASON_KITE_ERROR,
+                              message=f"Too many instrument symbols (max {_MAX_QUOTE_SYMBOLS}).")
+        if not all(isinstance(s, str) and _QUOTE_SYMBOL_RE.match(s) for s in syms):
+            return KiteResult(reason=REASON_KITE_ERROR, message="Invalid instrument symbol.")
+        return self._get_json(_PATH_QUOTE, params=[("i", s) for s in syms])
+
+    def instruments_nfo(self) -> KiteResult:
+        """GET /instruments/NFO (CSV) → ``data`` = list of row dicts. Cached per IST date; a
+        failed download is not retried for 60 s."""
+        today = self._now().astimezone(IST).date()
+        with _state_lock:
+            if _instruments_cache["date"] == today and _instruments_cache["data"] is not None:
+                return KiteResult(data=_instruments_cache["data"])
+            if time.monotonic() < _instruments_cache["fail_until"]:
+                return KiteResult(reason=REASON_UNREACHABLE,
+                                  message="Kite instruments download failed recently; retrying shortly.")
+        res = self._get(_PATH_INSTRUMENTS_NFO, timeout=self._instruments_timeout, expect_json=False)
+        if not res.ok:
+            # Auth states are local and change on login — only back off on Kite/network failures.
+            if res.reason in (REASON_KITE_ERROR, REASON_UNREACHABLE):
+                with _state_lock:
+                    _instruments_cache["fail_until"] = time.monotonic() + _INSTRUMENTS_FAIL_BACKOFF_S
+            return res
+        try:
+            rows = _parse_instruments_csv(res.data)
+        except Exception as exc:
+            log.warning("kite.bad_payload", path=_PATH_INSTRUMENTS_NFO, reason=REASON_KITE_ERROR,
+                        error=type(exc).__name__)
+            with _state_lock:
+                _instruments_cache["fail_until"] = time.monotonic() + _INSTRUMENTS_FAIL_BACKOFF_S
+            return KiteResult(reason=REASON_KITE_ERROR, message="Kite instruments file could not be read.")
+        with _state_lock:
+            _instruments_cache.update({"date": today, "data": rows, "fail_until": 0.0})
+        return KiteResult(data=rows)
+
+    # ── Internals ─────────────────────────────────────────────────────────────
+    def _get_json(self, path: str, params: Optional[list[tuple[str, str]]] = None) -> KiteResult:
+        res = self._get(path, params=params)
+        if not res.ok:
+            return res
+        data = res.data.get("data") if isinstance(res.data, dict) else None
+        if data is None:
+            log.warning("kite.bad_payload", path=path, reason=REASON_KITE_ERROR)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Kite returned no data.")
+        return KiteResult(data=data)
+
+    def _get(
+        self,
+        path: str,
+        params: Optional[list[tuple[str, str]]] = None,
+        timeout: Optional[float] = None,
+        expect_json: bool = True,
+    ) -> KiteResult:
+        if path not in _ALLOWED_GET_PATHS:
+            log.warning("kite.path_not_allowed", path=path, reason=REASON_KITE_ERROR)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Kite path not allowed.")
+        creds = self._load_credentials()
+        if creds is None:
+            return KiteResult(reason=REASON_NOT_CONFIGURED, message=_MSG[REASON_NOT_CONFIGURED])
+        session = self._repo.load()
+        if session is None:
+            return KiteResult(reason=REASON_NOT_LOGGED_IN, message=_MSG[REASON_NOT_LOGGED_IN])
+        expires_at = session_expires_at(session.saved_at, self._expiry_hour)
+        if self._now().astimezone(IST) >= expires_at or _is_flagged(session):
+            return KiteResult(reason=REASON_TOKEN_EXPIRED, message=_MSG[REASON_TOKEN_EXPIRED])
+
+        token = session.access_token.get_secret_value()
+        headers = {
+            "X-Kite-Version": _KITE_VERSION,
+            "Authorization": f"token {creds.api_key}:{token}",
+        }
+        try:
+            with httpx.Client(transport=self._transport, timeout=timeout or self._timeout) as client:
+                resp = client.get(self._base_url + path, params=params, headers=headers)
+        except httpx.RequestError as exc:
+            log.warning("kite.request_failed", path=path, reason=REASON_UNREACHABLE, error=type(exc).__name__)
+            return KiteResult(reason=REASON_UNREACHABLE, message=_MSG[REASON_UNREACHABLE])
+        except Exception as exc:  # never raise
+            log.warning("kite.request_failed", path=path, reason=REASON_KITE_ERROR, error=type(exc).__name__)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Kite request failed.")
+
+        secrets = (token, creds.api_secret.get_secret_value())
+        if not expect_json and resp.status_code == 200:
+            log.info("kite.request", path=path, status=resp.status_code)
+            return KiteResult(data=resp.text)
+        payload, err = self._parse_json(resp, path, session, secrets=secrets)
+        if err is not None:
+            return err
+        log.info("kite.request", path=path, status=resp.status_code)
+        return KiteResult(data=payload)
+
+    def _parse_json(
+        self,
+        resp: httpx.Response,
+        path: str,
+        session: Optional[KiteStoredSession],
+        secrets: Sequence[str] = (),
+    ) -> tuple[Any, Optional[KiteResult]]:
+        """Map an HTTP response to (payload, None) or (None, KiteResult error)."""
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = None
+        error_type = payload.get("error_type") if isinstance(payload, dict) else None
+        kite_msg = payload.get("message") if isinstance(payload, dict) else None
+
+        if resp.status_code == 200 and isinstance(payload, dict) and payload.get("status") == "success":
+            return payload, None
+
+        if resp.status_code == 403 and error_type == "TokenException":
+            if session is not None:
+                _mark_expired(session)
+            log.warning("kite.error", path=path, status=403, reason=REASON_TOKEN_EXPIRED, error_type=error_type)
+            return None, KiteResult(reason=REASON_TOKEN_EXPIRED, message=_MSG[REASON_TOKEN_EXPIRED])
+        if resp.status_code == 403 and path != _SESSION_TOKEN_PATH:
+            log.warning("kite.error", path=path, status=403, reason=REASON_KITE_ERROR,
+                        error_type=_safe_error_type(error_type))
+            return None, KiteResult(reason=REASON_KITE_ERROR, message=_PLAN_MESSAGE)
+        if resp.status_code == 429:
+            log.warning("kite.error", path=path, status=429, reason=REASON_KITE_ERROR,
+                        error_type=_safe_error_type(error_type))
+            return None, KiteResult(reason=REASON_KITE_ERROR, message="Kite rate limit reached; try again shortly.")
+        if payload is None:
+            log.warning("kite.bad_json", path=path, status=resp.status_code, reason=REASON_KITE_ERROR)
+            return None, KiteResult(reason=REASON_KITE_ERROR, message="Kite returned an unreadable response.")
+        log.warning("kite.error", path=path, status=resp.status_code, reason=REASON_KITE_ERROR,
+                    error_type=_safe_error_type(error_type))
+        message = _redact(kite_msg, secrets) if isinstance(kite_msg, str) and kite_msg else "Kite request failed."
+        return None, KiteResult(reason=REASON_KITE_ERROR, message=message)
+
+
+def _safe_error_type(error_type: Any) -> Optional[str]:
+    """Kite error_type values are short class names (e.g. InputException); keep only those."""
+    if isinstance(error_type, str) and re.fullmatch(r"[A-Za-z]{1,40}", error_type):
+        return error_type
+    return None
+
+
+def _redact(message: str, secrets: Sequence[str] = ()) -> str:
+    """Drop any known secret and any long opaque token-like string, then truncate."""
+    out = message
+    for s in secrets:
+        if s:
+            out = out.replace(s, "[redacted]")
+    out = _LONG_OPAQUE_RE.sub("[redacted]", out)
+    return out[:_MAX_MESSAGE_CHARS]
+
+
+def _parse_instruments_csv(text: Any) -> list[dict[str, Any]]:
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("empty instruments file")
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames or "tradingsymbol" not in reader.fieldnames:
+        raise ValueError("unexpected instruments header")
+    rows: list[dict[str, Any]] = []
+    for row in reader:
+        rec: dict[str, Any] = dict(row)
+        for k in _INT_FIELDS:
+            if rec.get(k) not in (None, ""):
+                try:
+                    rec[k] = int(float(rec[k]))
+                except ValueError:
+                    pass
+        for k in _FLOAT_FIELDS:
+            if rec.get(k) not in (None, ""):
+                try:
+                    rec[k] = float(rec[k])
+                except ValueError:
+                    pass
+        rows.append(rec)
+    return rows
