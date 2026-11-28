@@ -1263,11 +1263,13 @@ def test_no_dom_id_was_lost_and_no_window_binding_dropped_since_baseline():
     if not old_html or "ta-an-detail-a" in old_html:
         pytest.skip("pre-P6 baseline unavailable")
     ids = lambda t: set(re.findall(r'\bid="([^"]+)"', t))    # noqa: E731
-    # ids intentionally removed after P6 (F44/F45 hedge-workflow-save redesign)
-    _known_removed = {"hw-save-impact-kpis"}
+    # ids intentionally removed after P6 (F44/F45 hedge-workflow-save redesign; 2026-11-28 the
+    # Manoeuvre Save Snapshot button + note input, replaced by automatic history + closed legs)
+    _known_removed = {"hw-save-impact-kpis", "man-snapshot-btn", "man-snapshot-notes"}
     assert ids(old_html) - _known_removed <= ids(HTML), ids(old_html) - _known_removed - ids(HTML)
     win = lambda t: set(re.findall(r"window\.([A-Za-z0-9_]+)\s*=", t))      # noqa: E731
-    assert win(old_main) <= win(MAIN_JS)
+    _known_unbound = {"manSaveSnapshot"}     # 2026-11-28: Save Snapshot removed with its button
+    assert win(old_main) - _known_unbound <= win(MAIN_JS), win(old_main) - _known_unbound - win(MAIN_JS)
     # every id the JS touches exists in the page (setEl / getElementById)
     used = set(re.findall(r"(?:setEl|getElementById|_chart)\(\s*'([a-z0-9-]+)'", JS)) | set(re.findall(r"'(ta-[a-z0-9-]+)'", JS))
     dynamic = {i for i in used if "${" in i}
