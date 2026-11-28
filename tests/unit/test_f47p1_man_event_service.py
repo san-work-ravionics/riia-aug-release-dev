@@ -7,7 +7,7 @@ assign and the never-raise background task.
 """
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +16,7 @@ from rita.config import get_settings
 from rita.models.fno_import import FnoImportRunModel, FnoTradeModel
 from rita.models.man_closed_leg import ManClosedLegModel
 from rita.models.man_event import ManEventModel
+from rita.models.market_data import MarketDataCacheModel
 from rita.repositories.kite_session_file import IST
 from rita.repositories.man_closed_leg import ManClosedLegRepository
 from rita.repositories.man_group_assignment import ManGroupAssignmentRepository
@@ -457,3 +458,122 @@ def test_c4_failed_run_rollback_undoes_its_inserts(db_session):
     assert repo.insert_if_absent({**row, "fill_key": "k2"})
     db_session.rollback()
     assert db_session.query(ManEventModel).count() == 0
+
+
+# ── QA additions (edge-case gaps) ─────────────────────────────────────────────
+
+def test_qa_edge2_several_fills_of_one_order_and_a_sign_flip(db_session):
+    # Edge 2: two fills of one order (open then add), then a fill that flips short → long:
+    # stored as close (fill_key) + open (fill_key#flip); FIFO realised on the closed half only.
+    t1 = _trade("1", SYM_A, "SELL", 75, 100.0, "2027-01-05 10:00:00")
+    t2 = {**_trade("2", SYM_A, "SELL", 75, 110.0, "2027-01-05 10:01:00"), "order_id": "O1"}
+    t3 = _trade("3", SYM_A, "BUY", 225, 60.0, "2027-01-05 11:00:00")
+    orders = [{"order_id": "O1", "status": "COMPLETE"}, {"order_id": "O3", "status": "COMPLETE"}]
+    bundle = _bundle([t1, t2, t3], [_net(SYM_A, 75)], orders)
+    first = _svc(db_session).capture_kite("NIFTY", "JAN", bundle, NOW)
+    opened, added, closed, flipped = _events(db_session)
+    assert first.captured == 4
+    assert [e.event_type for e in (opened, added, closed, flipped)] == ["open", "add", "close", "open"]
+    assert (opened.position_before, added.position_after) == (0, -150)
+    assert closed.qty_units == 150 and closed.position_side == "short"
+    assert closed.realised_pnl == 6750.0                     # 75×(100−60) + 75×(110−60)
+    assert flipped.fill_key == closed.fill_key + "#flip"
+    assert (flipped.qty_units, flipped.position_before, flipped.position_after,
+            flipped.position_side, flipped.realised_pnl) == (75, 0, 75, "long", None)
+    assert not any("position_mismatch" in (e.notes or "") or "partial_fill_order_open"
+                   in (e.notes or "") for e in (opened, added, closed, flipped))
+    again = _svc(db_session).capture_kite("NIFTY", "JAN", bundle, NOW)
+    assert again.captured == 0 and db_session.query(ManEventModel).count() == 4
+
+
+def test_qa_edge3_unsupported_non_nfo_and_incomplete_trades_are_skipped_and_counted(db_session):
+    trades = [
+        {"trade_id": "50", "exchange": "NSE", "tradingsymbol": "INFY", "transaction_type": "BUY",
+         "quantity": 1, "average_price": 1.0, "fill_timestamp": "2027-01-05 10:00:00"},
+        _trade("51", "FINNIFTY27JAN20000CE", "SELL", 65, 10.0, "2027-01-05 10:01:00"),
+        _trade("", SYM_A, "SELL", 75, 10.0, "2027-01-05 10:02:00"),     # no trade id
+        _trade("52", "NIFTY27FEB26000CE", "SELL", 75, 10.0, "2027-01-05 10:03:00"),  # FEB tile
+    ]
+    res = _svc(db_session).capture_kite("NIFTY", "JAN", _bundle(trades, []), NOW)
+    assert res.reason is None and res.captured == 0 and res.skipped == 3
+    assert db_session.query(ManEventModel).count() == 0
+
+
+_FUT_A = "NIFTY27JANFUT"
+
+
+@pytest.mark.parametrize("quote, fut_ltp, spot, basis", [
+    ("index", None, 25900.0, "quote_at_capture"),
+    ("refused", 25950.0, 25950.0, "future_proxy"),
+    (None, None, None, None),
+])
+def test_qa_edge5_kite_spot_fallback_chain(db_session, quote, fut_ltp, spot, basis):
+    index_symbol = get_settings().integrations.kite_index_quote_symbols["NIFTY"]
+    quote_res = {"index": _ok({index_symbol: {"last_price": 25900.0}}),
+                 "refused": _fail(), None: None}[quote]
+    net = [_net(SYM_A, -75)]
+    if fut_ltp is not None:
+        net.append({**_net(_FUT_A, 0), "last_price": fut_ltp})
+    trades = [_trade("1", SYM_A, "SELL", 75, 100.0, "2027-01-05 10:00:00")]
+    bundle = SimpleNamespace(trades=_ok(trades), orders=_ok([]), positions=_ok({"net": net}),
+                             instruments=None, quote=quote_res)
+    _svc(db_session).capture_kite("NIFTY", "JAN", bundle, NOW)
+    (e,) = _events(db_session)
+    assert (e.spot, e.spot_basis) == (spot, basis)            # missing spot never blocks the row
+
+
+def test_qa_edge5_console_spot_is_daily_close_else_null(db_session):
+    db_session.add(MarketDataCacheModel(
+        cache_id="qa-c1", date=date(2027, 1, 4), underlying="NIFTY", open=25800.0, high=25800.0,
+        low=25800.0, close=25800.0, recorded_at=datetime(2027, 1, 4, 16)))
+    db_session.commit()
+    _console(db_session, ("10", date(2027, 1, 4), "sell", 75, 120.0, 10),
+             ("11", date(2027, 1, 5), "buy", 75, 60.0, 11))
+    _svc(db_session).ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
+    opened, closed = _events(db_session)
+    assert (opened.spot, opened.spot_basis) == (25800.0, "daily_close")
+    assert (closed.spot, closed.spot_basis) == (None, None)
+
+
+def test_qa_edge7_page_event_utc_now_is_stored_as_ist(db_session):
+    # Server time in UTC late on 4 Jan is 01:30 IST on 5 Jan: event_date follows IST.
+    now_utc = datetime(2027, 1, 4, 20, 0, tzinfo=timezone.utc)
+    payload = ManoeuvreCreate(timestamp=now_utc, date=date(2027, 1, 5), month="JAN",
+                              action="assign", lot_key=f"{FULL_A}_L1", to_group="spread",
+                              und="NIFTY")
+    assert _svc(db_session).record_page_action(payload, "m-utc", now_utc)
+    (e,) = _events(db_session)
+    assert e.event_ts == datetime(2027, 1, 5, 1, 30) and e.event_date == date(2027, 1, 5)
+    out = _svc(db_session).list_events("NIFTY", "JAN").events[0]
+    assert out.event_ts == "2027-01-05T01:30:00+05:30" and out.event_date == "2027-01-05"
+
+
+def test_qa_edge9_console_user_ids_limit_the_backfill(db_session, monkeypatch):
+    _console(db_session, ("10", date(2027, 1, 4), "sell", 75, 120.0, 10))
+    svc = _svc(db_session)
+    monkeypatch.setattr(svc._cfg, "console_user_ids", ["someone-else"])
+    res = svc.ingest_console("u1", date(2027, 1, 1), date(2027, 1, 31))
+    assert res.reason == "user_not_enabled" and db_session.query(ManEventModel).count() == 0
+
+
+def test_qa_edge9_console_hook_skips_sample_data_users(db_session, monkeypatch):
+    from rita.services import fno_import_service as fis
+    from rita.services.man_event_service import ManEventService as Svc
+
+    calls = []
+    monkeypatch.setattr(Svc, "ingest_console", lambda self, *a, **k: calls.append(a))
+    svc = fis.FnoImportService(db_session)
+    monkeypatch.setattr(svc, "is_sample_data", lambda uid: True)
+    svc._ingest_man_events("u1", SimpleNamespace(period_from=None, period_to=None, rows_parsed=1))
+    assert calls == []
+    monkeypatch.setattr(svc, "is_sample_data", lambda uid: False)
+    svc._ingest_man_events("u1", SimpleNamespace(period_from=None, period_to=None, rows_parsed=1))
+    assert len(calls) == 1
+
+
+def test_qa_contract_closed_legs_put_keeps_old_keys_plus_events_capture(client):
+    body = {"month": "JAN", "und": "NIFTY", "legs": []}
+    r = client.put("/api/v1/portfolio/man-closed-legs", json=body)
+    assert r.status_code == 200
+    assert set(r.json()) == {"status", "date", "events_capture"}
+    assert r.json()["status"] == "ok" and r.json()["events_capture"] == "scheduled"

@@ -105,6 +105,31 @@ def test_route_never_commits(authed, db_session, monkeypatch):
     assert calls == []
 
 
+# QA contract check: the design's ManEventOut field list (brief, API contract route 1), written
+# out here rather than read from the schema, so a dropped or renamed field fails.
+_DESIGN_EVENT_FIELDS = {
+    "event_id", "event_type", "source", "console_confirmed", "event_ts", "event_date",
+    "instrument", "full", "lot_key", "instrument_type", "strike", "txn", "qty_units", "lots",
+    "lot_size", "price", "position_before", "position_after", "position_side", "realised_pnl",
+    "spot", "spot_basis", "dte", "expiry_date", "expiry_ym", "group_id", "group_basis",
+    "group_candidates", "from_group", "to_group", "group_pnl", "group_pnl_date", "trade_id",
+    "order_id", "roll_id", "roll_role", "roll_close_event_id", "roll_open_event_id",
+    "roll_trading_days", "roll_window_basis", "roll_strike_shift", "notes",
+}
+
+
+def test_qa_contract_response_fields_match_the_design(authed, db_session):
+    _row(db_session, "a", "open", group="spread", basis="assigned")
+    body = authed.get(URL + "?und=NIFTY&month=JAN&group=spread&ym=2027-01").json()
+    assert set(body) == {"und", "month", "ym", "group", "count", "events"}
+    (ev,) = body["events"]
+    assert set(ev) == _DESIGN_EVENT_FIELDS
+    assert len(_DESIGN_EVENT_FIELDS) == 42
+    for internal in ("fill_key", "user_id", "exchange_order_id", "anchor", "underlying",
+                     "expiry_month", "recorded_at", "updated_at"):
+        assert internal not in ev
+
+
 def test_route_module_has_no_write_calls():
     from pathlib import Path
 
