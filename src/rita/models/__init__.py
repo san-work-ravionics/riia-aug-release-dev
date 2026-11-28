@@ -34,6 +34,7 @@ from .agent_performance import AgentPerformance
 from .nse_option_bhav import NseOptionBhavModel
 from .jarvis import JarvisMessageModel, JarvisSessionModel, UserJourneyModel
 from .algo import AlgoModel
+from .man_group_assignment import ManGroupAssignmentModel
 
 __all__ = [
     "PositionModel",
@@ -78,4 +79,5 @@ __all__ = [
     "JarvisSessionModel",
     "JarvisMessageModel",
     "AlgoModel",
+    "ManGroupAssignmentModel",
 ]

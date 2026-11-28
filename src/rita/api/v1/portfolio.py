@@ -11,7 +11,8 @@ POST /api/v1/portfolio/backtest
 GET  /api/v1/portfolio/summary          FnO overview KPI cards
 GET  /api/v1/portfolio/price-history    Price chart for Risk-Reward section
 GET  /api/v1/portfolio/hedge-history    Historical hedge suggestions list
-GET  /api/v1/portfolio/man-groups       Manoeuvre group list
+GET  /api/v1/portfolio/man-groups       Manoeuvre group list; with ?month=&und= the saved group setup
+PUT  /api/v1/portfolio/man-groups       Save group setup for one underlying + month
 POST /api/v1/portfolio/man-snapshot     Record snapshot on manoeuvre apply
 GET  /api/v1/portfolio/man-pnl-history  P&L history chart
 GET  /api/v1/portfolio/man-daily-status Today's manoeuvre + snapshot status
@@ -26,13 +27,15 @@ from datetime import date as _date
 from typing import Any, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from rita.database import get_db
 from rita.logging_config import log_event
+from rita.schemas.man_group_assignment import ManGroupsSaveRequest
 from rita.services.fno_position_label import position_full_label
+from rita.services.man_group_service import ManGroupService
 
 log = structlog.get_logger()
 
@@ -296,13 +299,27 @@ def hedge_history(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
         return []
 
 
-@router.get("/man-groups")
-def man_groups(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    """Manoeuvre group list for the Manoeuvre section selector.
+@router.get("/man-groups", response_model=None)
+def man_groups(
+    month: Optional[str] = Query(default=None, max_length=8),
+    und: Optional[str] = Query(default=None, max_length=32),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]] | dict[str, Any]:
+    """Manoeuvre groups.
 
-    Aggregates portfolio records by group_name to return group summaries.
-    Returns an empty list when no portfolio records exist.
+    With ``month`` and ``und``: the saved group setup for that tile,
+    ``{"groupState": {...}, "assign": {...}}`` (read by manoeuvre.js manLoad()).
+    404 when nothing is saved yet, so the page falls back to its browser copy.
+
+    Without them: group summaries aggregated from portfolio records (empty list
+    when there are none).
     """
+    if month and und:
+        saved = ManGroupService(db).load(und, month)
+        if saved is None:
+            raise HTTPException(status_code=404, detail="no saved groups")
+        return saved.model_dump(by_alias=True)
+
     from rita.services.portfolio_service import PortfolioService
 
     try:
@@ -334,6 +351,18 @@ def man_groups(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
         g["total_pnl"] = round(g["total_pnl"], 2)
         g["last_date"] = str(g["last_date"]) if g["last_date"] else None
     return result
+
+
+@router.put("/man-groups")
+def save_man_groups(
+    req: ManGroupsSaveRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Save the group setup (group names/views + lot→group assignments) for one
+    underlying + expiry month. Sent by manoeuvre.js manSave() on every change."""
+    saved = ManGroupService(db).save(req)
+    log_event(log, "info", "man_groups.saved", und=req.und, month=req.month, lots=len(req.assign))
+    return saved.model_dump(by_alias=True)
 
 
 class _ManSnapshotRequest(BaseModel):
