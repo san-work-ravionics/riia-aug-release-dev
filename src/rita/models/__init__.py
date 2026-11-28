@@ -36,6 +36,7 @@ from .jarvis import JarvisMessageModel, JarvisSessionModel, UserJourneyModel
 from .algo import AlgoModel
 from .man_group_assignment import ManGroupAssignmentModel
 from .man_pnl_history import ManPnlHistoryModel
+from .man_closed_leg import ManClosedLegModel
 
 __all__ = [
     "PositionModel",
@@ -82,4 +83,5 @@ __all__ = [
     "AlgoModel",
     "ManGroupAssignmentModel",
     "ManPnlHistoryModel",
+    "ManClosedLegModel",
 ]

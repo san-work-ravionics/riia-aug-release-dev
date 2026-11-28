@@ -50,7 +50,6 @@ import {
   manSaveName,
   manToggleView,
   manSaveCsv,
-  manSaveSnapshot,
   manRefreshLive,
 } from './manoeuvre.js';
 import { loadKiteStatus, kiteLogin, kiteHandleLoginReturn } from './kite-session.js';
@@ -83,7 +82,6 @@ window.manRemove        = manRemove;
 window.manSaveName      = manSaveName;
 window.manToggleView    = manToggleView;
 window.manSaveCsv       = manSaveCsv;
-window.manSaveSnapshot  = manSaveSnapshot;
 window.manRefreshLive   = manRefreshLive;   // F46 P2 — Refresh from Zerodha (Manoeuvre live view)
 
 import { init as loadEquityScenarios } from '../scenarios/equity-scenarios.js';

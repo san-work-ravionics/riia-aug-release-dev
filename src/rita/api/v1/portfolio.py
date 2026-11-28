@@ -13,7 +13,8 @@ GET  /api/v1/portfolio/price-history    Price chart for Risk-Reward section
 GET  /api/v1/portfolio/hedge-history    Historical hedge suggestions list
 GET  /api/v1/portfolio/man-groups       Manoeuvre group list; with ?month=&und= the saved group setup
 PUT  /api/v1/portfolio/man-groups       Save group setup for one underlying + month
-POST /api/v1/portfolio/man-snapshot     Record snapshot on manoeuvre apply
+PUT  /api/v1/portfolio/man-closed-legs  Record today's closed legs of one und + month per group
+GET  /api/v1/portfolio/man-closed-legs  Every stored closed leg of one und + month (?month=&und=)
 GET  /api/v1/portfolio/man-pnl-history  P&L history; with ?month=&und= the Manoeuvre group/total history
 PUT  /api/v1/portfolio/man-pnl-history  Record today's Manoeuvre P&L per group + month total
 GET  /api/v1/portfolio/man-daily-status Today's manoeuvre + snapshot status
@@ -34,9 +35,11 @@ from sqlalchemy.orm import Session
 
 from rita.database import get_db
 from rita.logging_config import log_event
+from rita.schemas.man_closed_leg import ManClosedLegsRecordRequest
 from rita.schemas.man_group_assignment import ManGroupsSaveRequest
 from rita.schemas.man_pnl_history import ManPnlRecordRequest
 from rita.services.fno_position_label import position_full_label
+from rita.services.man_closed_leg_service import ManClosedLegService
 from rita.services.man_group_service import ManGroupService
 from rita.services.man_pnl_history_service import ManPnlHistoryService
 
@@ -368,26 +371,28 @@ def save_man_groups(
     return saved.model_dump(by_alias=True)
 
 
-class _ManSnapshotRequest(BaseModel):
-    group_name: str = ""
-    notes: str = ""
-
-
-@router.post("/man-snapshot")
-def man_snapshot(
-    req: _ManSnapshotRequest = _ManSnapshotRequest(),
+@router.put("/man-closed-legs")
+def record_man_closed_legs(
+    req: ManClosedLegsRecordRequest,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Record a portfolio snapshot when a manoeuvre is applied.
+    """Record today's closed legs (Kite net quantity 0) of one underlying + month, each against the
+    group its lots were in, so the group P&L keeps the realised P&L after the leg is gone from Kite.
+    A later call on the same day replaces that day's rows. Sent by manoeuvre.js after each refresh."""
+    ManClosedLegService(db).record(req)
+    log_event(log, "info", "man_closed_legs.recorded", und=req.und, month=req.month, legs=len(req.legs))
+    return {"status": "ok", "date": _date.today().isoformat()}
 
-    Accepts an optional body; returns 200 on success.  The snapshot records
-    the current P&L state for audit purposes.
-    """
-    return {
-        "status": "ok",
-        "group_name": req.group_name,
-        "recorded_at": _date.today().isoformat(),
-    }
+
+@router.get("/man-closed-legs")
+def man_closed_legs(
+    month: str = Query(..., min_length=1, max_length=8),
+    und: str = Query(..., min_length=1, max_length=32),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Every stored closed leg of one underlying + month: ``{"legs": [{instrument, full, group_id,
+    lot_count, realised_pnl, closed_on, source}]}`` ordered by close date (read by manoeuvre.js)."""
+    return ManClosedLegService(db).list_for(und, month).model_dump()
 
 
 class _AdjustPositionRequest(BaseModel):

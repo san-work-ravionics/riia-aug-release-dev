@@ -128,10 +128,11 @@ def test_fno_manoeuvre_groups(base_url):
     assert r.status_code == 200, f"portfolio/man-groups missing — Manoeuvre section will be empty: {r.status_code}"
 
 
-def test_fno_manoeuvre_snapshot(base_url):
-    """manoeuvre.js: POST /api/v1/portfolio/man-snapshot — snapshot on manoeuvre apply."""
-    r = requests.post(f"{base_url}/api/v1/portfolio/man-snapshot", json={}, timeout=TIMEOUT)
-    assert r.status_code in (200, 201, 422), f"man-snapshot endpoint missing: {r.status_code}"
+def test_fno_manoeuvre_closed_legs(base_url):
+    """manoeuvre.js: GET /api/v1/portfolio/man-closed-legs — exited legs kept per group."""
+    r = requests.get(f"{base_url}/api/v1/portfolio/man-closed-legs?month=JAN&und=NIFTY", timeout=TIMEOUT)
+    assert r.status_code == 200, f"portfolio/man-closed-legs missing: {r.status_code}"
+    assert isinstance(r.json().get("legs"), list)
 
 
 def test_fno_manoeuvre_pnl_history(base_url):

@@ -50,6 +50,20 @@ class ManoeuvreLiveLeg(BaseModel):
     source: Literal["kite"] = "kite"
 
 
+class ManoeuvreLiveClosedLeg(BaseModel):
+    """A leg closed today (Kite net quantity 0). Kite reports it only until the next trading day,
+    so the Manoeuvre page stores it against its group (PUT /api/v1/portfolio/man-closed-legs)."""
+    instrument: str                    # Kite tradingsymbol
+    full: str                          # position_full_label(...) — matches the group assignment lotKeys
+    und: str
+    exp: str
+    type: Literal["CE", "PE", "FUT"]
+    strike: Optional[float] = None
+    pnl: Optional[float] = None        # Kite realised pnl for the closed leg; null = Kite sent none
+    product: str = ""
+    expiry_date: str = ""
+
+
 class ManoeuvreLiveTotals(BaseModel):
     pnl_now: float = 0.0               # Σ open legs' Kite pnl
     pnl_at_expiry: Optional[float] = None   # null if any open leg's value is null
@@ -77,6 +91,7 @@ class ManoeuvreLiveResponse(BaseModel):
     spot_message: Optional[str] = None
     fetched_at: str                    # ISO, +05:30
     legs: list[ManoeuvreLiveLeg] = Field(default_factory=list)
+    closed_legs: list[ManoeuvreLiveClosedLeg] = Field(default_factory=list)
     totals: ManoeuvreLiveTotals = Field(default_factory=ManoeuvreLiveTotals)
     notes: list[str] = Field(default_factory=list)
 
