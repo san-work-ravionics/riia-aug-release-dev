@@ -311,13 +311,19 @@ class TradingCalendar:
         return n, BASIS_CACHE
 
     def prev_day(self, d: date) -> date:
-        """The trading day before ``d`` (cached date, else the previous weekday)."""
-        i = bisect.bisect_left(self._dates, d)
-        if i > 0 and (d - self._dates[i - 1]).days <= 7:
-            return self._dates[i - 1]
+        """The trading day before ``d``.
+
+        Same rule as ``between`` / ``next_day`` (review R2-A1): the cache is trusted only where
+        it covers the span — when the last cached date reaches the previous weekday of ``d``,
+        the answer is the latest cached date before ``d`` (holidays skipped); after the last
+        cached date (stale or empty cache) it is the previous weekday."""
         pd = d - timedelta(days=1)
         while pd.weekday() >= 5:
             pd -= timedelta(days=1)
+        if self._dates and self._dates[-1] >= pd:
+            i = bisect.bisect_left(self._dates, d)
+            if i > 0:
+                return self._dates[i - 1]
         return pd
 
     def next_day(self, d: date) -> date:

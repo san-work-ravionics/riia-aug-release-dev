@@ -275,3 +275,11 @@ def test_c3_anchor_mismatch_flags_the_fills_before_it():
     assert flags[0] is True and out[0][0][1] is None
     assert b.remove_note("a,opening_unknown", "opening_unknown") == "a"
     assert b.remove_note("opening_unknown", "opening_unknown") is None
+
+
+def test_r2a1_prev_day_ignores_a_stale_cache():
+    stale = b.TradingCalendar([date(2026, 12, 30), date(2026, 12, 31), date(2027, 1, 1)])
+    assert stale.prev_day(date(2027, 1, 6)) == date(2027, 1, 5)      # weekday fallback
+    assert stale.prev_day(date(2027, 1, 4)) == date(2027, 1, 1)      # cache covers Fri 1 Jan
+    assert stale.next_day(date(2027, 1, 4)) == date(2027, 1, 5)      # same rule forward
+    assert stale.between(date(2027, 1, 1), date(2027, 1, 6)) == (3, b.BASIS_WEEKDAY)
