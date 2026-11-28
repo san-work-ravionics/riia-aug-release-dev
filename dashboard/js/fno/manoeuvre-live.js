@@ -19,7 +19,7 @@ export function liveLegsToRows(view) {
   return legs.map(l => ({
     ...l,
     avg: _isNum(l.avg) ? l.avg : 0,     // Kite always sends average_price; guard for the renderers
-    pnl: _isNum(l.pnl) ? l.pnl : 0,     // null pnl is reported in view.notes by the server
+    pnl: _isNum(l.pnl) ? l.pnl : null,  // C2: Kite sent no P&L; manoeuvre.js shows '—', never 0
     live: true,
     strike_val: l.strike,
   }));

@@ -58,6 +58,7 @@ _MSG = {
 }
 _PLAN_MESSAGE = ("Kite refused this request (permission). Market quotes and instruments need a "
                  "paid Kite Connect plan.")
+_MSG_RATE_LIMIT = "Kite rate limit reached; try again shortly."
 
 # ── Read-only allow-list ──────────────────────────────────────────────────────
 _PATH_POSITIONS = "/portfolio/positions"
@@ -396,6 +397,8 @@ class KiteClient:
                     message=(f"Kite rejected the login ({safe_type or 'error'}): check the API secret "
                              "and the request token."),
                 )
+            if resp.status_code == 429:  # C3: keep the specific message on the login exchange too
+                return None, KiteResult(reason=REASON_KITE_ERROR, message=_MSG_RATE_LIMIT)
             if payload is None:
                 return None, KiteResult(reason=REASON_KITE_ERROR, message="Kite returned an unreadable response.")
             return None, KiteResult(reason=REASON_KITE_ERROR, message=redacted or "Kite request failed.")
@@ -412,7 +415,7 @@ class KiteClient:
         if resp.status_code == 429:
             log.warning("kite.error", path=path, status=429, reason=REASON_KITE_ERROR,
                         error_type=_safe_error_type(error_type))
-            return None, KiteResult(reason=REASON_KITE_ERROR, message="Kite rate limit reached; try again shortly.")
+            return None, KiteResult(reason=REASON_KITE_ERROR, message=_MSG_RATE_LIMIT)
         if payload is None:
             log.warning("kite.bad_json", path=path, status=resp.status_code, reason=REASON_KITE_ERROR)
             return None, KiteResult(reason=REASON_KITE_ERROR, message="Kite returned an unreadable response.")
