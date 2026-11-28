@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from rita.database import get_db
 from rita.logging_config import log_event
+from rita.services.fno_position_label import position_full_label
 
 log = structlog.get_logger()
 
@@ -113,11 +114,8 @@ def _position_to_row(r: Any) -> dict[str, Any]:
     exp  = (r.expiry[:3].upper() if r.expiry and len(r.expiry) >= 3 else "---")
     currency = getattr(r, "currency", "INR") or "INR"
     lot_size = getattr(r, "lot_size", 1) or 1
-    if r.option_type:
-        strike_str = str(int(r.strike)) if r.strike and r.strike == int(r.strike) else str(r.strike)
-        full = f"{r.underlying} {strike_str} {r.option_type} {exp}"
-    else:
-        full = f"{r.underlying} FUT {exp}"
+    # F46 P2 (R3): one helper builds `full` for DB rows and Kite live legs (lotKey parity).
+    full = position_full_label(r.underlying, r.option_type, r.strike, exp)
     return {
         "instrument":   r.instrument,
         "full":         full,

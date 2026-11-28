@@ -98,6 +98,7 @@ from rita.api.v1.workflow.algos import router as algos_workflow_router
 from rita.api.v1.workflow.kite_session import router as kite_session_router
 from rita.api.v1.workflow.kite_session import callback_router as kite_callback_router
 from rita.api.experience.fno_kite_status import router as fno_kite_status_router
+from rita.api.experience.fno_manoeuvre_live import router as fno_manoeuvre_live_router
 
 _MOBILE_UA_RE = re.compile(r"Android|iPhone|iPod|BlackBerry|IEMobile|Opera Mini", re.IGNORECASE)
 
@@ -449,6 +450,7 @@ app.include_router(portfolio_hedge_router)
 app.include_router(fno_hedge_plan_router)
 app.include_router(fno_kite_live_router)
 app.include_router(fno_kite_status_router)   # F46 P1 GET /api/v1/experience/fno/kite-status (JWT)
+app.include_router(fno_manoeuvre_live_router)  # F46 P2 GET /api/v1/experience/fno/manoeuvre/live (JWT)
 app.include_router(fno_trade_analysis_router)
 app.include_router(fno_trade_import_router)
 app.include_router(fno_trade_analytics_router)

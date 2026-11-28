@@ -40,6 +40,9 @@ integrations:
   kite_session_expiry_hour_ist: 6                     # Kite access tokens expire ~06:00 IST daily
   kite_post_login_redirect: "/dashboard/fno.html"     # relative only (validated)
   kite_callback_path: "/api/v1/kite/callback"         # must match the redirect URL registered on Kite
+  kite_index_quote_symbols:                           # F46 P2: Manoeuvre live spot; keys = supported underlyings
+    NIFTY: "NSE:NIFTY 50"
+    BANKNIFTY: "NSE:NIFTY BANK"
 
 # F42 FnO Trade Analysis — scope + Console import limits (keys must match TradeAnalysisSettings).
 trade_analysis:

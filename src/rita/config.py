@@ -16,6 +16,7 @@ Required env vars in staging/production:
 from __future__ import annotations
 
 import os
+import re
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -163,6 +164,21 @@ class IntegrationsSettings(BaseSettings):
     kite_session_expiry_hour_ist: int = 6
     kite_post_login_redirect: str = "/dashboard/fno.html"
     kite_callback_path: str = "/api/v1/kite/callback"
+    # F46 Phase 2 — Manoeuvre live view: Kite /quote symbol of each supported underlying's index.
+    # Keys are the supported underlyings (upper-case); anything else is ``unsupported_underlying``.
+    kite_index_quote_symbols: dict[str, str] = Field(
+        default_factory=lambda: {"NIFTY": "NSE:NIFTY 50", "BANKNIFTY": "NSE:NIFTY BANK"})
+
+    @field_validator("kite_index_quote_symbols")
+    @classmethod
+    def _index_symbols_valid(cls, v: dict[str, str]) -> dict[str, str]:
+        """Keys ``^[A-Z]{1,20}$``; values ``EXCHANGE:SYMBOL`` as Kite's /quote accepts them."""
+        for k, sym in v.items():
+            if not re.fullmatch(r"[A-Z]{1,20}", k):
+                raise ValueError(f"invalid underlying key {k!r}")
+            if not isinstance(sym, str) or not re.fullmatch(r"[A-Z]+:[A-Z0-9 &\-]+", sym):
+                raise ValueError(f"invalid Kite quote symbol for {k}")
+        return v
 
     @field_validator("kite_post_login_redirect", "kite_callback_path")
     @classmethod

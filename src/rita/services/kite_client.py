@@ -100,6 +100,8 @@ class KiteSessionState:
 _state_lock = threading.Lock()
 _expired_sessions: set[str] = set()     # saved_at ISO of sessions Kite rejected (403 TokenException)
 _instruments_cache: dict[str, Any] = {"date": None, "data": None, "fail_until": 0.0}
+# F46 P2 (R8): held for the whole NFO master download so concurrent first calls of a day share it.
+_instruments_download_lock = threading.Lock()
 
 
 def _session_key(session: KiteStoredSession) -> str:
@@ -264,12 +266,29 @@ class KiteClient:
         """GET /instruments/NFO (CSV) → ``data`` = list of row dicts. Cached per IST date; a
         failed download is not retried for 60 s."""
         today = self._now().astimezone(IST).date()
+        cached = self._instruments_cached(today)
+        if cached is not None:
+            return cached
+        # F46 P2 (R8): single-flight — only one thread downloads; the others wait on the lock and
+        # then re-check the cache (and the failure back-off) before downloading themselves.
+        with _instruments_download_lock:
+            cached = self._instruments_cached(today)
+            if cached is not None:
+                return cached
+            return self._download_instruments(today)
+
+    @staticmethod
+    def _instruments_cached(today: date) -> Optional[KiteResult]:
         with _state_lock:
             if _instruments_cache["date"] == today and _instruments_cache["data"] is not None:
                 return KiteResult(data=_instruments_cache["data"])
             if time.monotonic() < _instruments_cache["fail_until"]:
                 return KiteResult(reason=REASON_UNREACHABLE,
                                   message="Kite instruments download failed recently; retrying shortly.")
+        return None
+
+    def _download_instruments(self, today: date) -> KiteResult:
+        """Download + parse the NFO master. Caller holds ``_instruments_download_lock``."""
         res = self._get(_PATH_INSTRUMENTS_NFO, timeout=self._instruments_timeout, expect_json=False)
         if not res.ok:
             # Auth states are local and change on login — only back off on Kite/network failures.
@@ -362,6 +381,24 @@ class KiteClient:
 
         if resp.status_code == 200 and isinstance(payload, dict) and payload.get("status") == "success":
             return payload, None
+
+        if path == _SESSION_TOKEN_PATH:
+            # F46 P2 (R7): a rejected exchange (bad checksum / wrong secret / used request token)
+            # is never "token_expired" and never flags a stored session. Log Kite's redacted text
+            # (capped at _MAX_MESSAGE_CHARS by _redact) so the cause is visible.
+            safe_type = _safe_error_type(error_type)
+            redacted = _redact(kite_msg, secrets) if isinstance(kite_msg, str) and kite_msg else None
+            log.warning("kite.session_exchange_rejected", path=path, status=resp.status_code,
+                        reason=REASON_KITE_ERROR, error_type=safe_type, kite_message=redacted)
+            if resp.status_code == 403:
+                return None, KiteResult(
+                    reason=REASON_KITE_ERROR,
+                    message=(f"Kite rejected the login ({safe_type or 'error'}): check the API secret "
+                             "and the request token."),
+                )
+            if payload is None:
+                return None, KiteResult(reason=REASON_KITE_ERROR, message="Kite returned an unreadable response.")
+            return None, KiteResult(reason=REASON_KITE_ERROR, message=redacted or "Kite request failed.")
 
         if resp.status_code == 403 and error_type == "TokenException":
             if session is not None:
