@@ -28,7 +28,7 @@ _P4_COLS = {"reselect_year", "back_to_plan_reason", "proposal", "version", "prev
 def _alembic(db: Path, *args: str) -> subprocess.CompletedProcess:
     env = {**os.environ, "DATABASE_URL": f"sqlite:///{db}", "RITA_ENV": "development"}
     return subprocess.run([sys.executable, "-m", "alembic", *args], cwd=_ROOT, env=env,
-                          capture_output=True, text=True, timeout=300)
+                          capture_output=True, text=True, encoding="utf-8", timeout=300)
 
 
 def _ok(r: subprocess.CompletedProcess) -> str:

@@ -108,27 +108,27 @@ log('charts_guard', g.charts);
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_lazy_card_fetches_once_per_filter_key(tmp_path):
-    (tmp_path / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     fno = tmp_path / "js/fno"
     shared = tmp_path / "js/shared"
     fno.mkdir(parents=True)
     shared.mkdir(parents=True)
-    (fno / "trade-analytics.js").write_text(JS)
+    (fno / "trade-analytics.js").write_text(JS, encoding="utf-8")
     (fno / "api.js").write_text(
         "export async function api(u){ const g=globalThis.__t; g.calls.push(u);"
-        " return {available:false, reason:'no_data', underlyings:[], filter:{}}; }")
-    (shared / "utils.js").write_text("export function setEl(id,h){ globalThis.__t.els[id]=h; }")
+        " return {available:false, reason:'no_data', underlyings:[], filter:{}}; }", encoding="utf-8")
+    (shared / "utils.js").write_text("export function setEl(id,h){ globalThis.__t.els[id]=h; }", encoding="utf-8")
     (shared / "charts.js").write_text("export function mkChart(id){ globalThis.__t.charts++; }"
-                                      " export function destroyChart(id){}")
+                                      " export function destroyChart(id){}", encoding="utf-8")
     (fno / "trade-analysis.js").write_text(
         "export const _esc=s=>String(s); export const _num=v=>v==null?'—':String(v); export const _pnl=_num;"
-        " export const taGetFilters=()=>globalThis.__t.filters;")
+        " export const taGetFilters=()=>globalThis.__t.filters;", encoding="utf-8")
     (tmp_path / "run.mjs").write_text(
         "globalThis.__t={calls:[],els:{},out:[],charts:0,filters:{underlying:'ALL',month:''}};"
         "globalThis.document={getElementById:()=>({style:{},checked:false,value:''})};"
         "globalThis.Chart=function(){};"
-        "await import('./harness.mjs');console.log(JSON.stringify(globalThis.__t.out));")
-    (tmp_path / "harness.mjs").write_text(HARNESS)
+        "await import('./harness.mjs');console.log(JSON.stringify(globalThis.__t.out));", encoding="utf-8")
+    (tmp_path / "harness.mjs").write_text(HARNESS, encoding="utf-8")
     r = subprocess.run([NODE, "run.mjs"], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 0, r.stderr
     out = dict(x.split(" ", 1) for x in json.loads(r.stdout.strip().splitlines()[-1]))

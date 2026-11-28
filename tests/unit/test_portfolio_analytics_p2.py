@@ -548,7 +548,7 @@ class TestStateJsContract:
             os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
         full_path = os.path.join(worktree, self._STATE_JS_PATH)
-        with open(full_path) as f:
+        with open(full_path, encoding="utf-8") as f:
             return f.read()
 
     # ── Test 20: state.js has portfolioMeta field ─────────────────────────────
@@ -594,7 +594,7 @@ class TestAppInitJsContract:
             os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
         full_path = os.path.join(worktree, self._APP_INIT_JS_PATH)
-        with open(full_path) as f:
+        with open(full_path, encoding="utf-8") as f:
             return f.read()
 
     # ── Test 23: initApp has mode='mock' default parameter ────────────────────
@@ -670,7 +670,7 @@ class TestAppInitJsContract:
         assert "from './api.js'" in content and "await api('/api/v1/experience/fno/portfolio-analytics" in content
         assert "rita_token" not in content and "jwt_token" not in content
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        with open(os.path.join(root, "dashboard/js/shared/api.js")) as f:
+        with open(os.path.join(root, "dashboard/js/shared/api.js"), encoding="utf-8") as f:
             assert "sessionStorage.getItem('auth_token')" in f.read()
 
     # ── Test 29: 401 error path falls back ────────────────────────────────────
@@ -705,7 +705,7 @@ class TestMainJsContract:
             os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
         full_path = os.path.join(worktree, self._MAIN_JS_PATH)
-        with open(full_path) as f:
+        with open(full_path, encoding="utf-8") as f:
             return f.read()
 
     # ── Test 31: window.toggleAnalyticsMode bound ─────────────────────────────

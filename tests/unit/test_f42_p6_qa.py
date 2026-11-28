@@ -38,7 +38,7 @@ MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "No
 def _baseline_rev() -> str:
     """The pre-P6 (P5-merged) revision: the commit just before the P6 feature commit, robust to the P6 merge commit."""
     for rev in ("bcfef7f", "HEAD~1"):
-        r = subprocess.run(["git", "-C", str(ROOT), "show", f"{rev}:src/rita/services/fno_trade_analytics.py"], capture_output=True, text=True)
+        r = subprocess.run(["git", "-C", str(ROOT), "show", f"{rev}:src/rita/services/fno_trade_analytics.py"], capture_output=True, text=True, encoding="utf-8")
         if r.returncode == 0 and "chain_sort_key" not in r.stdout:
             return rev
     return "HEAD~1"
@@ -286,7 +286,7 @@ def test_invalid_value_in_yaml_fails_config_load(key, val, monkeypatch, tmp_path
     from rita import config as cfgmod
     base = yaml.safe_load((ROOT / "config/base.yaml").read_text(encoding="utf-8"))
     base["trade_analysis"][key] = val
-    (tmp_path / "base.yaml").write_text(yaml.safe_dump(base))
+    (tmp_path / "base.yaml").write_text(yaml.safe_dump(base), encoding="utf-8")
     monkeypatch.setattr(cfgmod, "_CONFIG_DIR", tmp_path)
     monkeypatch.setenv("RITA_ENV", "nonexistent-env")
     merged = cfgmod.Settings._load_yaml_config()
@@ -498,7 +498,7 @@ def baseline_an():
     """The pre-P6 analytics module executed from git (parent of the P6 commit) under a private name."""
     try:
         src = subprocess.run(["git", "-C", str(ROOT), "show", f"{BASE_REV}:src/rita/services/fno_trade_analytics.py"],
-                             capture_output=True, text=True, check=True).stdout
+                             capture_output=True, text=True, encoding="utf-8", check=True).stdout
     except Exception:       # pragma: no cover - no git / shallow clone
         pytest.skip("baseline revision not available")
     if "chain_sort_key" in src:
@@ -745,13 +745,13 @@ def harness(tmp_path_factory):
         pytest.skip("node not installed")
     from tests.unit.test_f42_p6_js import STUBS, _ok
     d = tmp_path_factory.mktemp("p6qa")
-    (d / "package.json").write_text('{"type":"module"}')
+    (d / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     stubs = dict(STUBS)
     stubs["js/shared/utils.js"] = QA_UTILS
     for rel, text in stubs.items():
         (d / rel).parent.mkdir(parents=True, exist_ok=True)
-        (d / rel).write_text(text)
-    (d / "js/fno/trade-analytics.js").write_text(JS)
+        (d / rel).write_text(text, encoding="utf-8")
+    (d / "js/fno/trade-analytics.js").write_text(JS, encoding="utf-8")
     sets, wk = _weeks_inputs()
     chart_weeks = [[wk_key(*k), (i + 1) * 3, i % 4, (i % 5) + 1] for i, k in enumerate(CHART_WEEKS)]
     inputs = {
@@ -760,9 +760,9 @@ def harness(tmp_path_factory):
         "fmtValues": _fmt_values(),
         "chartWeeks": chart_weeks,
     }
-    (d / "fixtures.json").write_text(json.dumps({"ok": _ok()}))
-    (d / "inputs.json").write_text(json.dumps(inputs))
-    (d / "harness.mjs").write_text(HARNESS.read_text(encoding="utf-8"))
+    (d / "fixtures.json").write_text(json.dumps({"ok": _ok()}), encoding="utf-8")
+    (d / "inputs.json").write_text(json.dumps(inputs), encoding="utf-8")
+    (d / "harness.mjs").write_text(HARNESS.read_text(encoding="utf-8"), encoding="utf-8")
     r = subprocess.run([NODE, "harness.mjs"], cwd=d, capture_output=True, text=True, encoding="utf-8", timeout=600)
     assert r.returncode == 0, r.stderr[-3000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
@@ -1256,7 +1256,7 @@ def test_every_inline_handler_is_window_bound():
 def test_no_dom_id_was_lost_and_no_window_binding_dropped_since_baseline():
     def git(*a):
         try:
-            return subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True, check=True).stdout
+            return subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True, encoding="utf-8", check=True).stdout
         except Exception:
             return None
     old_html, old_main = git("show", f"{BASE_REV}:dashboard/fno.html"), git("show", f"{BASE_REV}:dashboard/js/fno/main.js")
@@ -1276,8 +1276,8 @@ def test_no_dom_id_was_lost_and_no_window_binding_dropped_since_baseline():
 
 
 def test_spot_vs_pnl_p4_code_and_markup_unchanged():
-    old_js = subprocess.run(["git", "-C", str(ROOT), "show", f"{BASE_REV}:dashboard/js/fno/trade-analytics.js"], capture_output=True, text=True).stdout
-    old_html = subprocess.run(["git", "-C", str(ROOT), "show", f"{BASE_REV}:dashboard/fno.html"], capture_output=True, text=True).stdout
+    old_js = subprocess.run(["git", "-C", str(ROOT), "show", f"{BASE_REV}:dashboard/js/fno/trade-analytics.js"], capture_output=True, text=True, encoding="utf-8").stdout
+    old_html = subprocess.run(["git", "-C", str(ROOT), "show", f"{BASE_REV}:dashboard/fno.html"], capture_output=True, text=True, encoding="utf-8").stdout
     if not old_js or "_RULE_COPY" in old_js:
         pytest.skip("pre-P6 baseline unavailable")
     cut = lambda t: t[t.index("F42 P4: Spot vs P&L (lazy"): t.index("const _RENDER = {")]     # noqa: E731

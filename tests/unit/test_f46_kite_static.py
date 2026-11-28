@@ -94,7 +94,7 @@ def _git(*args: str) -> subprocess.CompletedProcess:
     if shutil.which("git") is None:
         pytest.skip("git not available")
     try:
-        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, timeout=30)
+        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, encoding="utf-8", timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
         pytest.skip(f"git not runnable: {exc}")
 

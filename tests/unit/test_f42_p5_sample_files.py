@@ -97,7 +97,7 @@ def test_generator_is_stdlib_only_and_has_no_live_data_reference():
 
 
 def test_generator_requires_lot_sizes_no_defaults(tmp_path):
-    r = subprocess.run([sys.executable, str(SCRIPT), "--out", str(tmp_path)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(SCRIPT), "--out", str(tmp_path)], capture_output=True, text=True, encoding="utf-8")
     assert r.returncode != 0 and "--nifty-lot" in r.stderr
 
 
@@ -105,7 +105,7 @@ def test_generator_drift_guard_byte_identical(tmp_path):
     """Regenerating from the pinned closes fixture + settings lot sizes reproduces the committed files."""
     r = subprocess.run([sys.executable, str(SCRIPT), "--nifty-lot", str(LOTS["NIFTY"]),
                         "--banknifty-lot", str(LOTS["BANKNIFTY"]), "--out", str(tmp_path)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     for name in h.NAMES.values():
         assert (tmp_path / name).read_bytes() == (h.SAMPLE_DIR / name).read_bytes(), \
