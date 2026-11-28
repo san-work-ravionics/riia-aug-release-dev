@@ -26,6 +26,21 @@ instruments:
   banknifty:
     lot_size: 30
 
+# Local external integrations (IntegrationsSettings). F46 Phase 1: direct Kite Connect REST client.
+# Credentials are NEVER in YAML/Settings: KITE_API_KEY / KITE_API_SECRET / KITE_REDIRECT_URL come
+# from the environment first, then from the git-ignored key file named here (project-root relative).
+integrations:
+  kite_api_base_url: "https://api.kite.trade"
+  kite_login_url: "https://kite.zerodha.com/connect/login"
+  kite_credentials_file: "zerodha-api-key.env"        # git-ignored; never committed or logged
+  kite_session_file: "zerodha-access-token.json"      # git-ignored; written only by KiteSessionFileRepo
+  kite_timeout_seconds: 5.0
+  kite_instruments_timeout_seconds: 20.0
+  kite_login_state_ttl_seconds: 300                   # login nonce lifetime
+  kite_session_expiry_hour_ist: 6                     # Kite access tokens expire ~06:00 IST daily
+  kite_post_login_redirect: "/dashboard/fno.html"     # relative only (validated)
+  kite_callback_path: "/api/v1/kite/callback"         # must match the redirect URL registered on Kite
+
 # F42 FnO Trade Analysis — scope + Console import limits (keys must match TradeAnalysisSettings).
 trade_analysis:
   underlyings: ["NIFTY", "BANKNIFTY"]

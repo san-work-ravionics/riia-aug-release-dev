@@ -443,6 +443,14 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 .man-snapshot-btn:disabled{opacity:.55;cursor:default;}
 .man-csv-btn{font-family:var(--fm);font-size:11px;padding:5px 12px;border-radius:var(--r);border:1px solid var(--border);background:var(--surface2);color:var(--t2);cursor:pointer;}
 .man-csv-btn:hover{background:var(--surface);color:var(--text);}
+/* F46 P1 — Zerodha (Kite) login chip */
+.man-kite-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto;margin-right:10px;}
+.man-kite-chip{display:inline-flex;align-items:center;gap:6px;font-family:var(--fm);font-size:11px;padding:4px 10px;border-radius:999px;border:1px solid var(--border);background:var(--surface2);color:var(--t2);}
+.man-kite-chip-dot{width:8px;height:8px;border-radius:50%;background:var(--t3);flex-shrink:0;}
+.man-kite-chip.ok .man-kite-chip-dot{background:var(--pos);}
+.man-kite-chip.warn .man-kite-chip-dot{background:var(--p02);}
+.man-kite-chip.off .man-kite-chip-dot{background:var(--t4);}
+.man-kite-chip-note{font-family:var(--fm);font-size:10px;color:var(--t3);}
 @media(max-width:1100px){.man-group-layout{grid-template-columns:1fr;} .man-spark-panel{min-height:120px;}}
 @media(max-width:800px){.man-month-grid{grid-template-columns:repeat(3,1fr);} .man-tab-strip{flex-wrap:wrap;}}
 /* ── Equity Scenarios section ──────────────────────────────────────────── */
@@ -977,6 +985,12 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
       <div>
         <div class="page-title">Position Manoeuvre</div>
         <div class="page-sub">Month tiles · 5 semantic groups · P&amp;L history · Lot pool</div>
+      </div>
+      <!-- F46 P1: Zerodha (Kite) daily login status chip — kite-session.js -->
+      <div class="man-kite-wrap">
+        <span class="man-kite-chip off" id="man-kite-chip"><span class="man-kite-chip-dot" id="man-kite-chip-dot"></span><span id="man-kite-chip-text">Zerodha: —</span></span>
+        <button class="man-csv-btn" id="man-kite-login-btn" onclick="kiteLogin()" style="display:none;" data-i18n="man.kite_login_btn">Login to Zerodha</button>
+        <span class="man-kite-chip-note" id="man-kite-chip-note"></span>
       </div>
       <span class="phase-tag p03">Manoeuvre</span>
     </div>

@@ -58,6 +58,51 @@ class _PrefixFilter(logging.Filter):
         return any(event.startswith(p) for p in self._prefixes)
 
 
+class RedactKiteCallbackQueryFilter(logging.Filter):
+    """F46: strip the query string from uvicorn access-log lines for the Kite callback path.
+
+    uvicorn's access record is ``'%s - "%s %s HTTP/%s" %d'`` with args
+    ``(client_addr, method, full_path, http_version, status_code)``; ``full_path`` includes the
+    query, which for the Kite callback carries the one-time ``request_token``. Any other path
+    that carries ``request_token=`` is stripped too. The record is kept (not dropped).
+    """
+
+    def __init__(self, callback_path: str) -> None:
+        super().__init__()
+        self._callback_path = callback_path.rstrip("/") or "/"
+
+    def _redact(self, full_path: str) -> str:
+        path, sep, query = full_path.partition("?")
+        if not sep:
+            return full_path
+        if path.rstrip("/") == self._callback_path or "request_token" in query:
+            return f"{path}?[redacted]"
+        return full_path
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            args = record.args
+            if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+                redacted = self._redact(args[2])
+                if redacted != args[2]:
+                    record.args = args[:2] + (redacted,) + args[3:]
+        except Exception:
+            pass  # a logging filter must never break logging
+        return True
+
+
+def install_access_log_redaction(callback_path: str) -> None:
+    """Attach ``RedactKiteCallbackQueryFilter`` to the ``uvicorn.access`` logger. Idempotent.
+
+    Logger-level filters survive uvicorn's own dictConfig (it replaces handlers, not filters),
+    so calling this at app import time and again at startup is safe.
+    """
+    access = logging.getLogger("uvicorn.access")
+    if any(isinstance(f, RedactKiteCallbackQueryFilter) for f in access.filters):
+        return
+    access.addFilter(RedactKiteCallbackQueryFilter(callback_path))
+
+
 class _SafeRotatingFileHandler(logging.handlers.RotatingFileHandler):
     """RotatingFileHandler that survives a failed rollover (Windows).
 

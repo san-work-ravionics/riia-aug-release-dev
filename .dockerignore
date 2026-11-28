@@ -8,3 +8,7 @@ __pycache__
 .env.*
 rita_input/
 rita_output/
+# F46: never ship Kite credentials or the daily session file in the image
+*.env
+zerodha-*
+*token*.json

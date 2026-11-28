@@ -31,7 +31,7 @@ from rita.exception_handlers import (
     unhandled_exception_handler,
     validation_exception_handler,
 )
-from rita.logging_config import configure_logging
+from rita.logging_config import configure_logging, install_access_log_redaction
 from rita.metrics import instrument_app
 from rita.middleware import ApiCallLogMiddleware, TraceIDMiddleware
 from rita.repositories.base import RepositoryValidationError
@@ -95,16 +95,22 @@ from rita.api.experience.jarvis import router as jarvis_experience_router
 from rita.api.v1.system.algos import router as algos_system_router
 from rita.api.v1.system.architecture import router as architecture_router
 from rita.api.v1.workflow.algos import router as algos_workflow_router
+from rita.api.v1.workflow.kite_session import router as kite_session_router
+from rita.api.v1.workflow.kite_session import callback_router as kite_callback_router
+from rita.api.experience.fno_kite_status import router as fno_kite_status_router
 
 _MOBILE_UA_RE = re.compile(r"Android|iPhone|iPod|BlackBerry|IEMobile|Opera Mini", re.IGNORECASE)
 
 settings = get_settings()
 log = structlog.get_logger()
+# F46: the Kite callback query (one-time request_token) must never reach the access log.
+install_access_log_redaction(settings.integrations.kite_callback_path)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging(settings.server.log_level)
+    install_access_log_redaction(settings.integrations.kite_callback_path)  # idempotent
     log.info("app.startup", name=settings.app.name, version=settings.app.version)
     Base.metadata.create_all(bind=engine)
 
@@ -425,6 +431,8 @@ app.include_router(instrument_onboard_router)
 app.include_router(user_portfolio_workflow_router, dependencies=[Depends(get_current_user)])
 app.include_router(invest_game_plan_router, dependencies=[Depends(get_current_user)])
 app.include_router(jarvis_workflow_router)   # F44 P4 A1–A3 (each route has get_current_user)
+app.include_router(kite_session_router)      # F46 P1 POST /api/v1/kite/login (route-level JWT)
+app.include_router(kite_callback_router)     # F46 P1 GET /api/v1/kite/callback (no JWT: nonce + rate limit)
 
 # -- Experience Layer -- UI-shaped aggregation routers (read-only) -------------
 app.include_router(dashboard_router)
@@ -440,6 +448,7 @@ app.include_router(user_portfolio_experience_router)
 app.include_router(portfolio_hedge_router)
 app.include_router(fno_hedge_plan_router)
 app.include_router(fno_kite_live_router)
+app.include_router(fno_kite_status_router)   # F46 P1 GET /api/v1/experience/fno/kite-status (JWT)
 app.include_router(fno_trade_analysis_router)
 app.include_router(fno_trade_import_router)
 app.include_router(fno_trade_analytics_router)

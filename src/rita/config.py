@@ -140,12 +140,58 @@ class IntegrationsSettings(BaseSettings):
     No credential fields live here — e.g. the Kite API key/secret/access-token for
     `fno-margin-fetch` stay entirely inside that service's own local config, outside
     this workspace (F39 Phase 2 addendum).
+
+    F46 Phase 1 (direct Kite client): credentials are never Settings fields either.
+    Only the *file names* of the git-ignored key file and session file live here;
+    ``services/kite_credentials.py`` reads KITE_API_KEY / KITE_API_SECRET /
+    KITE_REDIRECT_URL from the environment first, then from that key file, on each call.
     """
 
     model_config = SettingsConfigDict(extra="forbid")
 
     # Middleware runs on :8001 (RITA itself is :8000). Env FNO_MARGIN_FETCH_BASE_URL overrides.
     fno_margin_fetch_base_url: str = "http://localhost:8001"
+
+    # F46 Phase 1 — direct Kite Connect REST client + daily login (no secrets here).
+    kite_api_base_url: str = "https://api.kite.trade"
+    kite_login_url: str = "https://kite.zerodha.com/connect/login"
+    kite_credentials_file: str = "zerodha-api-key.env"
+    kite_session_file: str = "zerodha-access-token.json"
+    kite_timeout_seconds: float = 5.0
+    kite_instruments_timeout_seconds: float = 20.0
+    kite_login_state_ttl_seconds: int = 300
+    kite_session_expiry_hour_ist: int = 6
+    kite_post_login_redirect: str = "/dashboard/fno.html"
+    kite_callback_path: str = "/api/v1/kite/callback"
+
+    @field_validator("kite_post_login_redirect", "kite_callback_path")
+    @classmethod
+    def _relative_path_only(cls, v: str) -> str:
+        """Same-origin relative path only: one leading '/', never '//' or '/\\' (no open redirect)."""
+        if not v.startswith("/") or v.startswith("//") or v.startswith("/\\") or "://" in v:
+            raise ValueError("must be a relative path starting with a single '/'")
+        return v
+
+    @field_validator("kite_timeout_seconds", "kite_instruments_timeout_seconds")
+    @classmethod
+    def _positive_timeout(cls, v: float) -> float:
+        if v <= 0:
+            raise ValueError("timeout must be > 0")
+        return v
+
+    @field_validator("kite_login_state_ttl_seconds")
+    @classmethod
+    def _positive_ttl(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError("login state TTL must be > 0")
+        return v
+
+    @field_validator("kite_session_expiry_hour_ist")
+    @classmethod
+    def _hour_range(cls, v: int) -> int:
+        if not 0 <= v <= 23:
+            raise ValueError("expiry hour must be 0..23")
+        return v
 
 
 class TradeAnalysisSettings(BaseSettings):
