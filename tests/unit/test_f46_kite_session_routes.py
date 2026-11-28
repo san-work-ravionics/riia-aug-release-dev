@@ -311,7 +311,7 @@ def test_status_login_before_0600_expires_same_day(authed, client):
 
 
 def test_status_corrupt_session_file_is_not_logged_in(authed, client):
-    authed.repo.path.write_text("{not json", encoding="utf-8", encoding="utf-8")
+    authed.repo.path.write_text("{not json", encoding="utf-8")
     assert _status(client)["status"] == "not_logged_in"
 
 
