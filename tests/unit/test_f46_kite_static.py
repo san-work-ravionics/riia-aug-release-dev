@@ -46,7 +46,9 @@ def _read(rel: str) -> str:
 def test_main_js_wires_kite_session_module():
     src = _read("dashboard/js/fno/main.js")
     assert re.search(r"import\s*\{[^}]*\bloadKiteStatus\b[^}]*\}\s*from\s*'\./kite-session\.js'", src)
-    assert re.search(r"_sectionLoaders\['manoeuvre'\]\s*=\s*loadKiteStatus\s*;", src)
+    loader = re.search(r"_sectionLoaders\['manoeuvre'\]\s*=\s*\(\)\s*=>\s*\{([^}]*)\}\s*;", src)
+    assert loader, "Manoeuvre loader must be an arrow function"
+    assert "loadKiteStatus()" in loader.group(1) and "manRefreshLive()" in loader.group(1)
     assert re.search(r"window\.kiteLogin\s*=\s*kiteLogin\s*;", src)
     assert re.search(r"window\.loadKiteStatus\s*=\s*loadKiteStatus\s*;", src)
     assert "kiteHandleLoginReturn()" in src

@@ -151,8 +151,9 @@ _sectionLoaders['hedge-advisor'] = _hwAlias('recommendation');
 _sectionLoaders['equity-hedge'] = _hwAlias('recommendation');
 _sectionLoaders['portfolio-hedge'] = _hwAlias('exposure');
 
-// F46 P1 — Zerodha (Kite) daily login chip on the Manoeuvre page
-_sectionLoaders['manoeuvre'] = loadKiteStatus;
+// F46 — opening Manoeuvre loads the Zerodha login chip and refreshes the tiles from Zerodha
+// (manRefreshLive shows "not logged in" in the chip note without calling Kite when logged out).
+_sectionLoaders['manoeuvre'] = () => { loadKiteStatus(); manRefreshLive(); };
 window.kiteLogin = kiteLogin;
 window.loadKiteStatus = loadKiteStatus;
 
