@@ -1029,7 +1029,7 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
         <button class="man-csv-btn" id="man-kite-login-btn" onclick="kiteLogin()" style="display:none;" data-i18n="man.kite_login_btn">Login to Zerodha</button>
         <span class="man-kite-chip-note" id="man-kite-chip-note"></span>
       </div>
-      <span class="phase-tag p03">Manoeuvre</span>
+      <button class="man-snapshot-btn" id="man-live-refresh-btn" onclick="manRefreshLive()" style="flex-shrink:0;" data-i18n="man.live_refresh_btn">⟳ Refresh from Zerodha</button>
     </div>
 
     <!-- Section 1: Month Tiles -->
@@ -1039,10 +1039,7 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 
     <!-- F46 P2: live view from Zerodha (manoeuvre-live.js) — strip + per-group breakdown -->
     <div class="card man-live-card">
-      <div style="display:flex;align-items:flex-start;gap:12px;">
-      <button class="man-snapshot-btn" id="man-live-refresh-btn" onclick="manRefreshLive()" style="flex-shrink:0;" data-i18n="man.live_refresh_btn">⟳ Refresh from Zerodha</button>
-      <div class="man-live-strip" id="man-live-strip" aria-live="polite" style="flex:1;min-width:0;"><span class="man-live-msg" data-i18n="man.live_hint">Pick a month tile, then Refresh from Zerodha for live P&amp;L.</span></div>
-      </div>
+      <div class="man-live-strip" id="man-live-strip" aria-live="polite"><span class="man-live-msg" data-i18n="man.live_hint">Pick a month tile, then Refresh from Zerodha for live P&amp;L.</span></div>
       <div class="man-live-groups" id="man-live-groups"></div>
     </div>
 
