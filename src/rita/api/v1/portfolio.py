@@ -485,8 +485,10 @@ def man_pnl_history(
     """P&L history.
 
     With ``month`` and ``und``: the Manoeuvre history of that tile from
-    ``man_pnl_history``, ``{"days": [{date, groups: [ManPnlPoint], total}]}``
-    ordered by date (read by manoeuvre.js manLoadHistory()).
+    ``man_pnl_history``, ``{"days": [{date, groups: [ManPnlPoint], total}],
+    "portfolio": [{date, pnl_now, tiles}]}`` ordered by date (read by
+    manoeuvre.js manLoadHistory()). ``portfolio`` is the whole-book line: the
+    sum of every tile's month total on each recorded day.
 
     Without them: daily portfolio P&L records ordered by date ascending
     (empty list when no data is available).

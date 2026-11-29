@@ -11,6 +11,7 @@ from rita.schemas.man_pnl_history import (
     ManPnlDay,
     ManPnlHistoryResponse,
     ManPnlPoint,
+    ManPnlPortfolioDay,
     ManPnlRecordRequest,
 )
 
@@ -72,4 +73,19 @@ class ManPnlHistoryService:
                 day.total = point
             else:
                 day.groups.append(point)
-        return ManPnlHistoryResponse(days=list(days.values()))
+        return ManPnlHistoryResponse(days=list(days.values()), portfolio=self.portfolio())
+
+    def portfolio(self) -> list[ManPnlPortfolioDay]:
+        """Per day, the sum of every tile's month total (NIFTY + BANKNIFTY, all months).
+
+        Only tiles recorded on that day count; ``tiles`` says how many.
+        """
+        sums: OrderedDict[str, list[float]] = OrderedDict()
+        for r in self._repo.list_totals(TOTAL_ID):
+            acc = sums.setdefault(r.date.isoformat(), [0.0, 0])
+            acc[0] += r.pnl_now
+            acc[1] += 1
+        return [
+            ManPnlPortfolioDay(date=d, pnl_now=round(v[0], 2), tiles=int(v[1]))
+            for d, v in sums.items()
+        ]

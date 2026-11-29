@@ -32,6 +32,7 @@ let manGroupState    = {};
 let manAssign        = {};
 let manActiveTab     = 'anchor';
 let manPnlHistory    = [];
+let manPnlPortfolio  = [];   // whole book per day: sum of every tile's month total
 let _manDrag         = null;
 
 // ── F46 P2: live data (Refresh from Zerodha) ─────────────────────────────────
@@ -573,10 +574,11 @@ function renderMonthExpiryPanel() {
 }
 
 // ── P&L history chart ─────────────────────────────────────────────────────────
-// One line chart in #man-hist-container (between the month tiles and the Groups card) with two
-// lines: the active group's P&L and the month total's P&L, over every day recorded for this
-// und+month (recorded on each Refresh from Zerodha; includes the realised P&L of closed legs).
-// Days where the group had no lots leave a gap in the group line.
+// One line chart in #man-hist-container (between the month tiles and the Groups card) with three
+// lines: the active group's P&L, the month total's P&L for this und+month, and the whole
+// portfolio (every tile's month total, NIFTY + BANKNIFTY, all months, summed per day). All are
+// recorded on each Refresh from Zerodha and include the realised P&L of closed legs.
+// The x-axis is every recorded day of the tile or the portfolio; a missing value leaves a gap.
 function renderHistoryCharts(gid) {
   const id   = 'man-hist-chart';
   const host = document.getElementById('man-hist-container');
@@ -595,7 +597,10 @@ function renderHistoryCharts(gid) {
   if (!canvas) return;
 
   const days = manPnlHistory.filter(day => day.total);
-  if (!days.length) {
+  const byDate = new Map(days.map(day => [day.date, day]));
+  const pfByDate = new Map(manPnlPortfolio.map(p => [p.date, p.pnl_now]));
+  const labels = [...new Set([...byDate.keys(), ...pfByDate.keys()])].sort();
+  if (!labels.length) {
     destroyChart(id);
     canvas.style.display = 'none';
     if (emptyEl) emptyEl.style.display = 'block';
@@ -604,11 +609,13 @@ function renderHistoryCharts(gid) {
   canvas.style.display = 'block';
   if (emptyEl) emptyEl.style.display = 'none';
 
-  const groupPnl = days.map(day => {
-    const g = (day.groups || []).find(x => x.id === gid);
+  const groupPnl = labels.map(d => {
+    const day = byDate.get(d);
+    const g = day && (day.groups || []).find(x => x.id === gid);
     return g && g.lot_count ? g.pnl_now : null;
   });
-  const totalPnl = days.map(day => day.total.pnl_now);
+  const totalPnl = labels.map(d => (byDate.has(d) ? byDate.get(d).total.pnl_now : null));
+  const portfolioPnl = labels.map(d => (pfByDate.has(d) ? pfByDate.get(d) : null));
   const groupName = manGroupEffective(gid).name;
 
   const cssVar = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -628,10 +635,11 @@ function renderHistoryCharts(gid) {
   mkChart(id, {
     type: 'line',
     data: {
-      labels: days.map(day => day.date),
+      labels,
       datasets: [
         line(groupName, groupPnl, cssVar('--p02')),
         line(`${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}`, totalPnl, cssVar('--p04')),
+        line(t('man.portfolio_total_lbl'), portfolioPnl, cssVar('--p03')),
       ],
     },
     options: {
@@ -666,8 +674,10 @@ async function manLoadHistory(month) {
     const res = await fetch(apiBase() + `/api/v1/portfolio/man-pnl-history?month=${month}&und=${manSelectedUnd}`);
     const data = res.ok ? await res.json() : {};
     manPnlHistory = Array.isArray(data.days) ? data.days : [];
+    manPnlPortfolio = Array.isArray(data.portfolio) ? data.portfolio : [];
   } catch(e) {
     manPnlHistory = [];
+    manPnlPortfolio = [];
   }
 }
 
