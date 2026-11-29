@@ -164,6 +164,10 @@ class IntegrationsSettings(BaseSettings):
     kite_session_expiry_hour_ist: int = 6
     kite_post_login_redirect: str = "/dashboard/fno.html"
     kite_callback_path: str = "/api/v1/kite/callback"
+    # F46 P3 — token hand-off local -> prod. Path/timeout only: the prod base URL
+    # (RITA_KITE_PUSH_URL) and the shared key (RITA_KITE_PUSH_KEY) come from the environment.
+    kite_session_push_path: str = "/api/v1/kite/session"
+    kite_session_push_timeout_seconds: float = 10.0
     # F46 Phase 2 — Manoeuvre live view: Kite /quote symbol of each supported underlying's index.
     # Keys are the supported underlyings (upper-case); anything else is ``unsupported_underlying``.
     kite_index_quote_symbols: dict[str, str] = Field(
@@ -180,7 +184,7 @@ class IntegrationsSettings(BaseSettings):
                 raise ValueError(f"invalid Kite quote symbol for {k}")
         return v
 
-    @field_validator("kite_post_login_redirect", "kite_callback_path")
+    @field_validator("kite_post_login_redirect", "kite_callback_path", "kite_session_push_path")
     @classmethod
     def _relative_path_only(cls, v: str) -> str:
         """Same-origin relative path only: one leading '/', never '//' or '/\\' (no open redirect)."""
@@ -188,7 +192,8 @@ class IntegrationsSettings(BaseSettings):
             raise ValueError("must be a relative path starting with a single '/'")
         return v
 
-    @field_validator("kite_timeout_seconds", "kite_instruments_timeout_seconds")
+    @field_validator("kite_timeout_seconds", "kite_instruments_timeout_seconds",
+                     "kite_session_push_timeout_seconds")
     @classmethod
     def _positive_timeout(cls, v: float) -> float:
         if v <= 0:

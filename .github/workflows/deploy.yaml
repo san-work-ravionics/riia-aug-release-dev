@@ -218,6 +218,8 @@ jobs:
               -e RITA_GOOGLE_CLIENT_ID='${{ secrets.GOOGLE_CLIENT_ID }}' \
               -e RITA_GOOGLE_CLIENT_SECRET='${{ secrets.GOOGLE_CLIENT_SECRET }}' \
               -e RITA_BASE_URL='${{ secrets.RITA_BASE_URL }}' \
+              -e KITE_API_KEY='${{ secrets.KITE_API_KEY }}' \
+              -e RITA_KITE_PUSH_KEY='${{ secrets.RITA_KITE_PUSH_KEY }}' \
               -v /opt/rita_input:/app/data \
               -v /opt/rita_output:/app/rita_output \
               --memory 900m \

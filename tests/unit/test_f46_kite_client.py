@@ -367,9 +367,12 @@ def test_credentials_mixed_sources_merge_per_key(key_file, monkeypatch):
     assert creds.redirect_url == "http://localhost:8000/api/v1/kite/callback"
 
 
-def test_credentials_key_only_is_not_configured_but_redirect_still_loads(key_file):
+def test_credentials_key_only_is_receiver_mode_and_redirect_still_loads(key_file):
+    # F46 P3: key without secret → receiver-mode credentials (reads only; exchange needs the secret).
     key_file.write_text("KITE_API_KEY=k\nKITE_REDIRECT_URL=http://localhost:8000/x\n", encoding="utf-8")
-    assert kcred.load_kite_credentials() is None
+    creds = kcred.load_kite_credentials()
+    assert creds is not None and creds.api_key == "k"
+    assert creds.api_secret is None and creds.can_exchange is False
     assert kcred.load_kite_redirect_url() == "http://localhost:8000/x"
 
 
