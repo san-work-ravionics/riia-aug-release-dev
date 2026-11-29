@@ -97,6 +97,7 @@ from rita.api.v1.system.architecture import router as architecture_router
 from rita.api.v1.workflow.algos import router as algos_workflow_router
 from rita.api.v1.workflow.kite_session import router as kite_session_router
 from rita.api.v1.workflow.kite_session import callback_router as kite_callback_router
+from rita.api.v1.workflow.kite_session import push_router as kite_push_router
 from rita.api.experience.fno_kite_status import router as fno_kite_status_router
 from rita.api.experience.fno_manoeuvre_live import router as fno_manoeuvre_live_router
 from rita.api.experience.fno_manoeuvre_events import router as fno_manoeuvre_events_router
@@ -436,6 +437,7 @@ app.include_router(invest_game_plan_router, dependencies=[Depends(get_current_us
 app.include_router(jarvis_workflow_router)   # F44 P4 A1–A3 (each route has get_current_user)
 app.include_router(kite_session_router)      # F46 P1 POST /api/v1/kite/login (route-level JWT)
 app.include_router(kite_callback_router)     # F46 P1 GET /api/v1/kite/callback (no JWT: nonce + rate limit)
+app.include_router(kite_push_router)         # F46 P3 PUT /api/v1/kite/session (no JWT: push key; 404 unless RITA_KITE_PUSH_KEY)
 
 # -- Experience Layer -- UI-shaped aggregation routers (read-only) -------------
 app.include_router(dashboard_router)

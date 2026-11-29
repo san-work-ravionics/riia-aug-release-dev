@@ -40,6 +40,8 @@ integrations:
   kite_session_expiry_hour_ist: 6                     # Kite access tokens expire ~06:00 IST daily
   kite_post_login_redirect: "/dashboard/fno.html"     # relative only (validated)
   kite_callback_path: "/api/v1/kite/callback"         # must match the redirect URL registered on Kite
+  kite_session_push_path: "/api/v1/kite/session"      # F46 P3: prod receive route (URL + key from env only)
+  kite_session_push_timeout_seconds: 10.0             # F46 P3: local -> prod push timeout (one retry max)
   kite_index_quote_symbols:                           # F46 P2: Manoeuvre live spot; keys = supported underlyings
     NIFTY: "NSE:NIFTY 50"
     BANKNIFTY: "NSE:NIFTY BANK"

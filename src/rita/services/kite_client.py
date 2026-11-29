@@ -11,6 +11,11 @@ READ-ONLY by construction:
   * the only POST is ``/session/token`` (the daily request_token -> access_token exchange);
   * there are no order place/modify/cancel/exit/convert methods.
 
+F46 Phase 3 (receiver mode): with ``KITE_API_KEY`` but no ``KITE_API_SECRET`` the read calls
+work on a session handed over by the local app (``adopt_access_token``, validated with one
+allow-listed GET ``/portfolio/positions`` before it is stored); ``login_url`` and
+``exchange_request_token`` need the secret (``can_login``) and report ``not_configured``.
+
 F47: ``orders()`` / ``trades()`` logs carry path / status / counts only, never order or trade
 content.
 
@@ -64,6 +69,7 @@ _MSG = {
 _PLAN_MESSAGE = ("Kite refused this request (permission). Market quotes and instruments need a "
                  "paid Kite Connect plan.")
 _MSG_RATE_LIMIT = "Kite rate limit reached; try again shortly."
+STORE_FAILED_MESSAGE = "Could not store the Kite session."
 _ORDER_HISTORY_PLAN_MESSAGE = ("Kite refused order history (permission). /orders and /trades need "
                                "the Kite Connect plan.")
 
@@ -187,13 +193,24 @@ class KiteClient:
 
     # ── Session / login ───────────────────────────────────────────────────────
     def is_configured(self) -> bool:
+        """API key present — enough for the read calls on a stored session (receiver mode)."""
         return self._load_credentials() is not None
+
+    def can_login(self) -> bool:
+        """API key AND secret present — needed for login start and the token exchange."""
+        creds = self._load_credentials()
+        return creds is not None and creds.can_exchange
+
+    def current_session(self) -> Optional[KiteStoredSession]:
+        """The stored session as-is (no expiry check, no network). Token stays a ``SecretStr``."""
+        return self._repo.load()
 
     def login_url(self, state: str) -> Optional[str]:
         """Kite login URL carrying ``redirect_params=rita_state=<state>`` (URL-encoded), or
-        ``None`` when not configured. The api_key is a public identifier in this URL."""
+        ``None`` when login is not possible (no key or no secret). The api_key is a public
+        identifier in this URL."""
         creds = self._load_credentials()
-        if creds is None:
+        if creds is None or not creds.can_exchange:
             return None
         redirect_params = _urlquote(f"rita_state={state}", safe="")
         return (f"{self._login_url}?v={_KITE_VERSION}&api_key={_urlquote(creds.api_key, safe='')}"
@@ -219,9 +236,9 @@ class KiteClient:
         """POST /session/token (checksum = sha256(api_key + request_token + api_secret)) and store
         the access token via the session repo. The result never carries the token."""
         creds = self._load_credentials()
-        if creds is None:
+        secret = creds.secret_value() if creds is not None else None
+        if creds is None or not secret:
             return KiteResult(reason=REASON_NOT_CONFIGURED, message=_MSG[REASON_NOT_CONFIGURED])
-        secret = creds.api_secret.get_secret_value()
         checksum = hashlib.sha256((creds.api_key + request_token + secret).encode("utf-8")).hexdigest()
         url = self._base_url + _SESSION_TOKEN_PATH
         try:
@@ -253,11 +270,38 @@ class KiteClient:
             stored = self._repo.save(access_token, self._now())
         except OSError as exc:
             log.warning("kite.session_save_failed", reason=REASON_KITE_ERROR, error=type(exc).__name__)
-            return KiteResult(reason=REASON_KITE_ERROR, message="Could not store the Kite session.")
+            return KiteResult(reason=REASON_KITE_ERROR, message=STORE_FAILED_MESSAGE)
         _clear_expired_flags()
         log.info("kite.login_exchanged", login_date=stored.login_date.isoformat())
         return KiteResult(data={"login_date": stored.login_date.isoformat(),
                                 "saved_at": stored.saved_at.isoformat()})
+
+    def adopt_access_token(self, access_token: str, saved_at: datetime) -> KiteResult:
+        """F46 P3 receiver mode: validate a handed-over access token with ONE allow-listed GET
+        (``/portfolio/positions``) and store it only when Kite accepts it.
+
+        Reasons: ``not_configured`` (no API key) / ``token_expired`` (Kite TokenException — the
+        caller reports it as ``token_invalid``) / ``kite_error`` / ``unreachable``. Nothing is
+        stored on any failure. The result never carries the token.
+        """
+        creds = self._load_credentials()
+        if creds is None:
+            return KiteResult(reason=REASON_NOT_CONFIGURED, message=_MSG[REASON_NOT_CONFIGURED])
+        res = self._send_get(_PATH_POSITIONS, creds, access_token, None)
+        if not res.ok:
+            log.info("kite.session_adopt_rejected", reason=res.reason)
+            return KiteResult(reason=res.reason, message=res.message)
+        try:
+            stored = self._repo.save(access_token, saved_at)
+        except OSError as exc:
+            log.warning("kite.session_save_failed", reason=REASON_KITE_ERROR, error=type(exc).__name__)
+            return KiteResult(reason=REASON_KITE_ERROR, message=STORE_FAILED_MESSAGE)
+        _clear_expired_flags()
+        expires_at = session_expires_at(stored.saved_at, self._expiry_hour)
+        log.info("kite.session_adopted", login_date=stored.login_date.isoformat())
+        return KiteResult(data={"login_date": stored.login_date.isoformat(),
+                                "saved_at": stored.saved_at.isoformat(),
+                                "expires_at": expires_at})
 
     # ── Read-only data calls ──────────────────────────────────────────────────
     def positions(self) -> KiteResult:
@@ -375,7 +419,24 @@ class KiteClient:
         if self._now().astimezone(IST) >= expires_at or _is_flagged(session):
             return KiteResult(reason=REASON_TOKEN_EXPIRED, message=_MSG[REASON_TOKEN_EXPIRED])
 
-        token = session.access_token.get_secret_value()
+        return self._send_get(path, creds, session.access_token.get_secret_value(), session,
+                              params=params, timeout=timeout, expect_json=expect_json)
+
+    def _send_get(
+        self,
+        path: str,
+        creds: KiteCredentials,
+        token: str,
+        session: Optional[KiteStoredSession],
+        params: Optional[list[tuple[str, str]]] = None,
+        timeout: Optional[float] = None,
+        expect_json: bool = True,
+    ) -> KiteResult:
+        """The HTTP half of ``_get`` (allow-list re-checked). ``session`` is ``None`` for a
+        token that is not stored yet (P3 adopt) — a TokenException then flags nothing."""
+        if path not in _ALLOWED_GET_PATHS:
+            log.warning("kite.path_not_allowed", path=path, reason=REASON_KITE_ERROR)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Kite path not allowed.")
         headers = {
             "X-Kite-Version": _KITE_VERSION,
             "Authorization": f"token {creds.api_key}:{token}",
@@ -390,7 +451,7 @@ class KiteClient:
             log.warning("kite.request_failed", path=path, reason=REASON_KITE_ERROR, error=type(exc).__name__)
             return KiteResult(reason=REASON_KITE_ERROR, message="Kite request failed.")
 
-        secrets = (token, creds.api_secret.get_secret_value())
+        secrets = tuple(s for s in (token, creds.secret_value()) if s)   # P3: secret may be absent
         if not expect_json and resp.status_code == 200:
             log.info("kite.request", path=path, status=resp.status_code)
             return KiteResult(data=resp.text)

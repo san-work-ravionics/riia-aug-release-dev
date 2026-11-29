@@ -19,3 +19,8 @@ chat:
 
 security:
   cors_origins: ["https://riia.ravionics.nl"]
+
+# F46 P3 receiver mode: the container user can write only the bind-mounted rita_output
+# (/app itself is root-owned), so the handed-over Kite session file lives there.
+integrations:
+  kite_session_file: "/app/rita_output/zerodha-access-token.json"

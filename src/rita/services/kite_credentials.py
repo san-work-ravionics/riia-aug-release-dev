@@ -6,6 +6,11 @@ independently: the environment wins, then the git-ignored key file named by
 re-read on every call, so a key pasted while the server runs is picked up without a
 restart.
 
+F46 Phase 3 — receiver mode: ``KITE_API_SECRET`` is optional. With the API key alone the
+credentials load (``api_secret is None``): read calls work against a session handed over by the
+local app (``PUT /api/v1/kite/session``), while login start and the token exchange stay
+``not_configured`` (they need ``can_exchange``). Production runs in receiver mode.
+
 Secret hygiene: the API secret is held as ``SecretStr`` and excluded from ``repr``;
 logs carry key *names* and their source (env/file) only, never a value. Credentials
 are never Settings fields and never written anywhere by RITA.
@@ -35,8 +40,17 @@ class KiteCredentials(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     api_key: str
-    api_secret: SecretStr = Field(repr=False)
+    api_secret: Optional[SecretStr] = Field(default=None, repr=False)
     redirect_url: Optional[str] = None
+
+    @property
+    def can_exchange(self) -> bool:
+        """True when the API secret is present (login start + request-token exchange)."""
+        return self.api_secret is not None and bool(self.api_secret.get_secret_value())
+
+    def secret_value(self) -> Optional[str]:
+        """The API secret, or ``None`` in receiver mode. Never log the result."""
+        return self.api_secret.get_secret_value() if self.api_secret is not None else None
 
 
 def credentials_file_path() -> Path:
@@ -110,10 +124,11 @@ def _resolve_values() -> tuple[dict[str, str], dict[str, str]]:
 
 
 def load_kite_credentials() -> Optional[KiteCredentials]:
-    """Return the credentials, or ``None`` unless both the API key and secret are non-empty.
+    """Return the credentials, or ``None`` when the API key is empty.
 
-    A missing ``KITE_REDIRECT_URL`` does not make the app "not configured"; it only leaves
-    ``redirect_url`` as ``None``. Never raises.
+    F46 P3: a missing ``KITE_API_SECRET`` gives receiver-mode credentials
+    (``api_secret=None``; read calls only). A missing ``KITE_REDIRECT_URL`` does not make the
+    app "not configured"; it only leaves ``redirect_url`` as ``None``. Never raises.
     """
     try:
         values, sources = _resolve_values()
@@ -122,13 +137,13 @@ def load_kite_credentials() -> Optional[KiteCredentials]:
         return None
     api_key = values.get(ENV_API_KEY)
     api_secret = values.get(ENV_API_SECRET)
-    if not api_key or not api_secret:
+    if not api_key:
         log.debug("kite.credentials_missing", present=sorted(sources))
         return None
-    log.debug("kite.credentials_loaded", sources=sources)
+    log.debug("kite.credentials_loaded", sources=sources, receiver_mode=not api_secret)
     return KiteCredentials(
         api_key=api_key,
-        api_secret=SecretStr(api_secret),
+        api_secret=SecretStr(api_secret) if api_secret else None,
         redirect_url=values.get(ENV_REDIRECT_URL) or None,
     )
 
