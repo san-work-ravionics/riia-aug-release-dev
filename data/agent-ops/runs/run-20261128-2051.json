@@ -1,0 +1,43 @@
+{
+  "run_id": "20261128-2051",
+  "app": "fno",
+  "request": "F46 follow-ups (direct work, no /enhance): group assignments in DB, at-expiry panel + P&L history chart, close-out (C2/C3, locale prune, specs, 87 tests), Windows/Py3.12 test fixes, closed legs per group + Save Snapshot removed, deploys v2.0.13 and v2.0.14",
+  "skill_file": "n/a",
+  "agents": [
+    {
+      "role": "engineer",
+      "status": "pass",
+      "steps_required": 3,
+      "steps_completed": 3,
+      "adherence_score": 1.0,
+      "token_estimate": 800,
+      "actual_tokens": null,
+      "grounding_checks": {
+        "branch_created": true,
+        "code_changed": true,
+        "spec_updated": true,
+        "ruff_passed": true,
+        "contract_matches_architect": true
+      },
+      "failure_modes": [
+        "unrequested_ui"
+      ],
+      "notes": "riia-jun-release-prod: man-groups DB 762f2e6; at-expiry panel + history e82854c, one chart f87ff07, moved e95e8d1; close-out 93405f5 + tests b9e6311; test fixes 3183f31/01c53e3/5331abe/47b5f2f/4da92e2 (full unit suite 3,712 passed); closed legs + Save Snapshot removed 972624a, guard test e783485; releases d31f2b9 (v2.0.13) and fb6fbc8 (v2.0.14), both user-verified. Self-inflicted regressions caught before merge-to-push: duplicated encoding= kwarg (ast.parse missed it), UTF-8 forced on child-Python subprocesses (14 migration failures), baseline guard test after removing Save Snapshot. First history change shipped two charts where the user wanted one plot with two lines, and placed it under the card (moved on request)."
+    }
+  ],
+  "overall_status": "pass",
+  "total_tokens_estimated": 800,
+  "total_actual_tokens": null,
+  "duration_minutes": null,
+  "branch": "master",
+  "merge_status": "merged",
+  "merge_commit": "fb6fbc8",
+  "human_score": {
+    "accuracy": 3,
+    "relevance": 4,
+    "csat": 4,
+    "planning_ok": true,
+    "time_saved_hours": 8,
+    "notes": ""
+  }
+}
