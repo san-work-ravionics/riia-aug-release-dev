@@ -55,7 +55,8 @@ def test_legacy_body_without_und_is_unchanged(client):
     ("remove", "from_group", "hedge"),
 ])
 def test_page_action_is_mirrored(client, db_session, action, group_field, group):
-    r = _post(client, action=action, from_group="", to_group="", **{group_field: group})
+    groups = {"from_group": "", "to_group": "", group_field: group}
+    r = _post(client, action=action, **groups)
     mid = r.json()["manoeuvre_id"]
     (ev,) = db_session.query(ManEventModel).all()
     assert ev.fill_key == f"page|{mid}" and ev.source == "page" and ev.event_type == action

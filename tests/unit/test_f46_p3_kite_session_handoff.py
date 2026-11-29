@@ -441,7 +441,11 @@ def test_callback_push_timeout_logged_login_ok(local_env, client, monkeypatch, c
     assert resp.status_code == 303 and "kite_login=ok" in resp.headers["location"]
     assert outcomes == [ktp.OUTCOME_UNREACHABLE] and len(prod.requests) == 2
     out = capsys.readouterr()
-    _assert_no_secrets(caplog.text, out.out, out.err)
+    # httpx logs the TEST client's own request line (GET http://testserver/...callback?request_token=);
+    # that is the test harness, not RITA. Every other log record is checked.
+    app_logs = "\n".join(r.getMessage() for r in caplog.records
+                         if not (r.name == "httpx" and "http://testserver/" in r.getMessage()))
+    _assert_no_secrets(app_logs, out.out, out.err)
 
 
 def test_callback_without_push_env_makes_no_push(local_env, client, monkeypatch):

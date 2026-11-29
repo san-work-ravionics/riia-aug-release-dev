@@ -135,5 +135,10 @@ def test_route_module_has_no_write_calls():
 
     src = (Path(__file__).resolve().parents[2] / "src" / "rita" / "api" / "experience"
            / "fno_manoeuvre_events.py").read_text(encoding="utf-8")
-    for banned in (".commit(", ".add(", ".delete(", "add_task("):
-        assert banned not in src
+    import ast
+
+    # Check the code, not the docstring (it says "no ``db.commit()``").
+    called = {n.func.attr for n in ast.walk(ast.parse(src))
+              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+    for banned in ("commit", "add", "delete", "add_task"):
+        assert banned not in called
