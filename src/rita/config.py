@@ -210,6 +210,24 @@ class IntegrationsSettings(BaseSettings):
         return v
 
 
+class ManoeuvreHistorySettings(BaseSettings):
+    """F47 Phase 1 — Manoeuvre event history (``manoeuvre_history:`` in the YAML config).
+
+    ``roll_window_trading_days``: a close and the replacing open form a roll when they are at most
+    this many NSE trading days apart. ``kite_fetch_ttl_seconds``: how long one Kite read
+    (trades / orders / positions / instruments / quote) is shared by the per-tile capture tasks
+    of one Refresh. ``console_backfill_enabled`` / ``console_user_ids``: the F42 Console import
+    back-fills events only when enabled, and (when the list is not empty) only for those users.
+    """
+
+    model_config = SettingsConfigDict(extra="forbid")
+
+    roll_window_trading_days: int = Field(default=5, ge=0, le=60)
+    kite_fetch_ttl_seconds: float = Field(default=20.0, ge=0, le=600)
+    console_backfill_enabled: bool = True
+    console_user_ids: list[str] = Field(default_factory=list)
+
+
 class TradeAnalysisSettings(BaseSettings):
     """F42 FnO Trade Analysis scope: which underlyings / expiry months are analysed."""
 
@@ -592,6 +610,7 @@ class Settings(BaseSettings):
     database: DatabaseSettings = DatabaseSettings()
     integrations: IntegrationsSettings = IntegrationsSettings()
     trade_analysis: TradeAnalysisSettings = TradeAnalysisSettings()
+    manoeuvre_history: ManoeuvreHistorySettings = ManoeuvreHistorySettings()
     retirement_plan: RetirementPlanSettings = RetirementPlanSettings()
     goal_selection: GoalSelectionSettings = GoalSelectionSettings()
     jarvis: JarvisSettings = JarvisSettings()

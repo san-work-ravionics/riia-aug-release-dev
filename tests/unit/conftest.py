@@ -116,3 +116,34 @@ def _mcp_call_log_to_temp_db(tmp_path_factory):
     finally:
         mcp_logger.set_session_factory(None)
         engine.dispose()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _man_event_capture_isolated(tmp_path_factory):
+    """F47 P1 — the Kite event capture that PUT /man-closed-legs schedules never reaches the real
+    Kite API or the real dev rita.db during tests.
+
+    Same kind of exception to "no autouse fixtures" as the MCP logger one above: it only redirects
+    ``rita.services.man_event_capture`` (its own session factory -> a throwaway SQLite DB; its Kite
+    client -> an unconfigured one, so every call returns ``not_configured`` with no network) and
+    touches no DI override.
+    """
+    from rita.repositories.kite_session_file import KiteSessionFileRepo
+    from rita.services import man_event_capture
+    from rita.services.kite_client import KiteClient
+
+    tmp = tmp_path_factory.mktemp("man_events")
+    engine = create_engine(f"sqlite:///{tmp / 'man_events.db'}",
+                           connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    man_event_capture.set_session_factory(sessionmaker(bind=engine))
+    man_event_capture.set_client_factory(
+        lambda: KiteClient(lambda: None, KiteSessionFileRepo(tmp / "no_session.json")))
+    man_event_capture.reset_bundle_cache()
+    try:
+        yield
+    finally:
+        man_event_capture.set_session_factory(None)
+        man_event_capture.set_client_factory(None)
+        man_event_capture.reset_bundle_cache()
+        engine.dispose()

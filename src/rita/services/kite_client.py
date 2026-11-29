@@ -5,9 +5,14 @@ unchanged. This module talks to ``settings.integrations.kite_api_base_url`` with
 API key and the daily access token from ``KiteSessionFileRepo``.
 
 READ-ONLY by construction:
-  * ``_get`` only accepts paths in ``_ALLOWED_GET_PATHS`` (positions, quote, NFO instruments);
+  * ``_get`` only accepts the exact paths in ``_ALLOWED_GET_PATHS`` (positions, quote, NFO
+    instruments, and since F47 Phase 1 the day's order book ``/orders`` and fills ``/trades``,
+    both read with GET only; ``/orders/regular`` or ``/orders/<id>`` stay refused);
   * the only POST is ``/session/token`` (the daily request_token -> access_token exchange);
-  * there are no order place/modify/cancel methods.
+  * there are no order place/modify/cancel/exit/convert methods.
+
+F47: ``orders()`` / ``trades()`` logs carry path / status / counts only, never order or trade
+content.
 
 Never raises: every public method returns ``KiteResult(data, reason, message)`` where ``reason``
 is ``None`` on success or one of ``not_configured / not_logged_in / token_expired / kite_error /
@@ -59,13 +64,24 @@ _MSG = {
 _PLAN_MESSAGE = ("Kite refused this request (permission). Market quotes and instruments need a "
                  "paid Kite Connect plan.")
 _MSG_RATE_LIMIT = "Kite rate limit reached; try again shortly."
+_ORDER_HISTORY_PLAN_MESSAGE = ("Kite refused order history (permission). /orders and /trades need "
+                               "the Kite Connect plan.")
 
 # ── Read-only allow-list ──────────────────────────────────────────────────────
 _PATH_POSITIONS = "/portfolio/positions"
 _PATH_QUOTE = "/quote"
 _PATH_INSTRUMENTS_NFO = "/instruments/NFO"
-_ALLOWED_GET_PATHS = frozenset({_PATH_POSITIONS, _PATH_QUOTE, _PATH_INSTRUMENTS_NFO})
+_PATH_ORDERS = "/orders"            # F47 P1: today's order book (GET only)
+_PATH_TRADES = "/trades"            # F47 P1: today's fills (GET only)
+_ALLOWED_GET_PATHS = frozenset({
+    _PATH_POSITIONS, _PATH_QUOTE, _PATH_INSTRUMENTS_NFO, _PATH_ORDERS, _PATH_TRADES,
+})
 _SESSION_TOKEN_PATH = "/session/token"   # the ONLY POST
+# 403 (not a TokenException) message per path; other paths keep _PLAN_MESSAGE.
+_PLAN_MESSAGES = {
+    _PATH_ORDERS: _ORDER_HISTORY_PLAN_MESSAGE,
+    _PATH_TRADES: _ORDER_HISTORY_PLAN_MESSAGE,
+}
 
 _KITE_VERSION = "3"
 _QUOTE_SYMBOL_RE = re.compile(r"^[A-Z]+:[A-Z0-9 &\-]+$")
@@ -263,6 +279,14 @@ class KiteClient:
             return KiteResult(reason=REASON_KITE_ERROR, message="Invalid instrument symbol.")
         return self._get_json(_PATH_QUOTE, params=[("i", s) for s in syms])
 
+    def orders(self) -> KiteResult:
+        """GET /orders → ``data`` = list of today's order dicts (read-only; F47 P1)."""
+        return self._get_list(_PATH_ORDERS)
+
+    def trades(self) -> KiteResult:
+        """GET /trades → ``data`` = list of today's fill dicts (read-only; F47 P1)."""
+        return self._get_list(_PATH_TRADES)
+
     def instruments_nfo(self) -> KiteResult:
         """GET /instruments/NFO (CSV) → ``data`` = list of row dicts. Cached per IST date; a
         failed download is not retried for 60 s."""
@@ -310,6 +334,17 @@ class KiteClient:
         return KiteResult(data=rows)
 
     # ── Internals ─────────────────────────────────────────────────────────────
+    def _get_list(self, path: str) -> KiteResult:
+        """``_get_json`` that also requires a list payload; logs the row count only."""
+        res = self._get_json(path)
+        if not res.ok:
+            return res
+        if not isinstance(res.data, list):
+            log.warning("kite.bad_payload", path=path, reason=REASON_KITE_ERROR)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Kite returned no data.")
+        log.info("kite.rows", path=path, count=len(res.data))
+        return res
+
     def _get_json(self, path: str, params: Optional[list[tuple[str, str]]] = None) -> KiteResult:
         res = self._get(path, params=params)
         if not res.ok:
@@ -411,7 +446,8 @@ class KiteClient:
         if resp.status_code == 403 and path != _SESSION_TOKEN_PATH:
             log.warning("kite.error", path=path, status=403, reason=REASON_KITE_ERROR,
                         error_type=_safe_error_type(error_type))
-            return None, KiteResult(reason=REASON_KITE_ERROR, message=_PLAN_MESSAGE)
+            return None, KiteResult(reason=REASON_KITE_ERROR,
+                                    message=_PLAN_MESSAGES.get(path, _PLAN_MESSAGE))
         if resp.status_code == 429:
             log.warning("kite.error", path=path, status=429, reason=REASON_KITE_ERROR,
                         error_type=_safe_error_type(error_type))

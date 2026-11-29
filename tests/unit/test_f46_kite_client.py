@@ -234,18 +234,25 @@ def test_instruments_bad_header_is_kite_error(tmp_path):
 # ── Read-only guarantees ───────────────────────────────────────────────────────
 
 def test_allow_list_refuses_other_paths(tmp_path):
+    # F47 P1 narrowed: the exact paths /orders and /trades are now allowed (GET only); every
+    # sub-path stays refused.
     rec = Recorder()
     client, _ = _make_client(tmp_path, rec)
-    for path in ("/orders", "/orders/regular", "/user/profile", "/portfolio/holdings", "/session/token"):
+    for path in ("/orders/regular", "/orders/123", "/trades/1", "/user/profile",
+                 "/portfolio/holdings", "/session/token"):
         res = client._get(path)
         assert res.reason == kc.REASON_KITE_ERROR, path
     assert rec.requests == []
 
 
 def test_client_has_no_order_like_attributes():
-    banned = ("place", "modify", "cancel", "order")
+    # F47 P1 narrowed (review A3): only the read-only ``orders`` / ``trades`` getters may mention
+    # order/trade; nothing may place, modify, cancel, exit or convert.
+    banned = ("place", "modify", "cancel", "exit", "convert")
     offenders = [n for n in dir(KiteClient) if any(w in n.lower() for w in banned)]
     assert offenders == []
+    order_like = sorted(n for n in dir(KiteClient) if "order" in n.lower() or "trade" in n.lower())
+    assert order_like == ["orders", "trades"]
 
 
 # ── quote() validation (C1: never raises) ──────────────────────────────────────

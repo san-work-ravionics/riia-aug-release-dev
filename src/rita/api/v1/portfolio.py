@@ -13,7 +13,8 @@ GET  /api/v1/portfolio/price-history    Price chart for Risk-Reward section
 GET  /api/v1/portfolio/hedge-history    Historical hedge suggestions list
 GET  /api/v1/portfolio/man-groups       Manoeuvre group list; with ?month=&und= the saved group setup
 PUT  /api/v1/portfolio/man-groups       Save group setup for one underlying + month
-PUT  /api/v1/portfolio/man-closed-legs  Record today's closed legs of one und + month per group
+PUT  /api/v1/portfolio/man-closed-legs  Record today's closed legs of one und + month per group;
+                                        F47 P1: also schedules the Kite event capture of that tile
 GET  /api/v1/portfolio/man-closed-legs  Every stored closed leg of one und + month (?month=&und=)
 GET  /api/v1/portfolio/man-pnl-history  P&L history; with ?month=&und= the Manoeuvre group/total history
 PUT  /api/v1/portfolio/man-pnl-history  Record today's Manoeuvre P&L per group + month total
@@ -29,7 +30,7 @@ from datetime import date as _date
 from typing import Any, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -40,6 +41,7 @@ from rita.schemas.man_group_assignment import ManGroupsSaveRequest
 from rita.schemas.man_pnl_history import ManPnlRecordRequest
 from rita.services.fno_position_label import position_full_label
 from rita.services.man_closed_leg_service import ManClosedLegService
+from rita.services.man_event_capture import run_capture_task
 from rita.services.man_group_service import ManGroupService
 from rita.services.man_pnl_history_service import ManPnlHistoryService
 
@@ -374,14 +376,21 @@ def save_man_groups(
 @router.put("/man-closed-legs")
 def record_man_closed_legs(
     req: ManClosedLegsRecordRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Record today's closed legs (Kite net quantity 0) of one underlying + month, each against the
     group its lots were in, so the group P&L keeps the realised P&L after the leg is gone from Kite.
-    A later call on the same day replaces that day's rows. Sent by manoeuvre.js after each refresh."""
+    A later call on the same day replaces that day's rows. Sent by manoeuvre.js after each refresh.
+
+    F47 Phase 1: after the closed legs are stored (first, synchronously, unchanged), the Kite
+    event capture of this tile (``/trades`` → ``man_events``, regroup, rolls) is scheduled as a
+    background task with its own DB session; it never fails this call. ``events_capture`` is an
+    additive key the page ignores."""
     ManClosedLegService(db).record(req)
     log_event(log, "info", "man_closed_legs.recorded", und=req.und, month=req.month, legs=len(req.legs))
-    return {"status": "ok", "date": _date.today().isoformat()}
+    background_tasks.add_task(run_capture_task, req.und.strip().upper(), req.month.strip().upper())
+    return {"status": "ok", "date": _date.today().isoformat(), "events_capture": "scheduled"}
 
 
 @router.get("/man-closed-legs")
@@ -400,6 +409,7 @@ class _AdjustPositionRequest(BaseModel):
     month: str = ""
     action: str = ""
     lot_key: str = ""
+    und: str = ""                       # F47 P1: optional; derived from lot_key when absent
     from_group: str = ""
     to_group: str = ""
     nifty_spot: Optional[float] = None
@@ -415,7 +425,14 @@ def adjust_position_action(
 
     Injects server-side timestamp; JS payload does not send it.
     Returns status ok + manoeuvre_id on success, error + detail on failure.
+
+    F47 Phase 1: the underlying is stored in ``manoeuvres.und`` (explicit supported ``und`` →
+    first token of ``lot_key`` → parsed tradingsymbol → NULL), and assign / unassign / remove are
+    mirrored into the Manoeuvre event history in a separate try/except — the response and the
+    action log are unchanged when the mirror fails.
     """
+    from rita.config import get_settings
+    from rita.services.man_event_builder import derive_und
     from rita.services.manoeuvre_service import ManoeuvreService
     from rita.schemas.manoeuvres import ManoeuvreCreate
     from datetime import datetime, timezone, date as _date_type
@@ -437,13 +454,26 @@ def adjust_position_action(
             to_group=req.to_group or None,
             nifty_spot=req.nifty_spot,
             banknifty_spot=req.banknifty_spot,
+            und=derive_und(req.lot_key, req.und,
+                           get_settings().integrations.kite_index_quote_symbols.keys()),
         )
         svc = ManoeuvreService(db)
         result = svc.record(payload)
+        _mirror_page_action(db, payload, result.manoeuvre_id)
         return {"status": "ok", "manoeuvre_id": result.manoeuvre_id}
     except Exception as exc:
         _log.error("adjust_position_action_failed", error=str(exc))
         return {"status": "error", "detail": str(exc)}
+
+
+def _mirror_page_action(db: Session, payload: Any, manoeuvre_id: Any) -> None:
+    """F47 P1: mirror a page action into man_events; a failure is logged and rolled back only."""
+    try:
+        from rita.services.man_event_service import ManEventService
+        ManEventService(db).record_page_action(payload, str(manoeuvre_id))
+    except Exception as exc:  # never fail the action log
+        db.rollback()
+        log.warning("man_events.page_action_failed", error=type(exc).__name__)
 
 
 @router.get("/man-pnl-history", response_model=None)

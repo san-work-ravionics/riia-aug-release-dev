@@ -170,6 +170,20 @@ class FnoTradeRepo:
                    Trade.order_id.asc(), Trade.trade_id.asc())
         return list(self._db.scalars(q))
 
+    def fills_in_period(self, user_id: str, date_from: Optional[date],
+                        date_to: Optional[date]) -> list[Trade]:
+        """F47 P1 (read-only): the user's fills with date_from <= trade_date <= date_to (an open
+        bound is not applied), in execution order — the Manoeuvre event back-fill source."""
+        conds: list[Any] = [Trade.user_id == user_id]
+        if date_from:
+            conds.append(Trade.trade_date >= date_from)
+        if date_to:
+            conds.append(Trade.trade_date <= date_to)
+        q = select(Trade).where(*conds).order_by(
+            Trade.trade_date.asc(), Trade.order_execution_time.asc(),
+            Trade.order_id.asc(), Trade.trade_id.asc())
+        return list(self._db.scalars(q))
+
     def turnover(self, user_id: str, date_from: date, date_to: date) -> float:
         """Sum of quantity x price over ALL the user's fills (any instrument) in the range."""
         q = select(func.sum(Trade.quantity * Trade.price)).where(

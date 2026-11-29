@@ -10,6 +10,7 @@ class ManoeuvreBase(BaseModel):
     month: str = Field(max_length=16)
     action: str = Field(max_length=64)       # e.g. remove, add, roll, adjust
     lot_key: str = Field(max_length=64)      # e.g. NIFTY26APR22700PE_L1
+    und: Optional[str] = Field(default=None, max_length=32)   # F47 P1: derived from lot_key
     from_group: Optional[str] = Field(default=None, max_length=64)
     to_group: Optional[str] = Field(default=None, max_length=64)
     nifty_spot: Optional[float] = Field(default=None, ge=0)

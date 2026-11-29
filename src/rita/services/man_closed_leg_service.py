@@ -6,11 +6,13 @@ from datetime import date as _date
 from sqlalchemy.orm import Session
 
 from rita.repositories.man_closed_leg import ManClosedLegRepository
+from rita.repositories.market_data import MarketDataCacheRepository
 from rita.schemas.man_closed_leg import (
     ManClosedLegOut,
     ManClosedLegsRecordRequest,
     ManClosedLegsResponse,
 )
+from rita.services.man_event_builder import TradingCalendar
 
 SOURCE_KITE = "kite_positions"
 
@@ -22,6 +24,7 @@ def _norm(value: str) -> str:
 class ManClosedLegService:
     def __init__(self, db: Session) -> None:
         self._repo = ManClosedLegRepository(db)
+        self._market = MarketDataCacheRepository(db)
 
     def record(self, req: ManClosedLegsRecordRequest, day: _date | None = None) -> None:
         """Store today's closed legs for the tile; a later call on the same day replaces them."""
@@ -36,7 +39,9 @@ class ManClosedLegService:
             }
             for leg in req.legs
         ]
-        self._repo.replace_day(day or _date.today(), _norm(req.und), _norm(req.month), rows)
+        und, day = _norm(req.und), day or _date.today()
+        prev = TradingCalendar(self._market.existing_dates(und)).prev_day(day)   # C2 window
+        self._repo.replace_day(day, und, _norm(req.month), rows, prev_day=prev)
 
     def list_for(self, und: str, month: str) -> ManClosedLegsResponse:
         return ManClosedLegsResponse(legs=[
