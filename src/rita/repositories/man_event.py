@@ -70,6 +70,18 @@ class ManEventRepository(SqlRepository[ManEventSchema, ManEventModel]):
                     if r.group_id == group_id or group_id in (r.group_candidates or [])]
         return rows
 
+    def list_for_und(
+        self, underlying: str, expiry_month: Optional[str] = None, ym: Optional[str] = None,
+    ) -> list[ManEventSchema]:
+        """F47 Phase 2 (read-only): every event of one underlying — all types, optionally one
+        month tile and / or one contract ``YYYY-MM`` — ordered by (event_ts, fill_key)."""
+        q = self._db.query(_M).filter(_M.underlying == underlying)
+        if expiry_month:
+            q = q.filter(_M.expiry_month == expiry_month)
+        if ym:
+            q = q.filter(_M.expiry_ym == ym)
+        return self._all(q)
+
     def list_for_instrument(self, instrument: str) -> list[ManEventSchema]:
         return self._all(self._db.query(_M).filter(_M.instrument == instrument,
                                                    _M.event_type.in_(FILL_TYPES)))
