@@ -342,6 +342,7 @@ export default {
   'man.closed_lbl': "Closed",
   'man.closed_title': "Exited leg: its realised P&L stays in this group",
   'man.total_lbl': 'Total',
+  'man.portfolio_total_lbl': 'Portfolio total',
   'man.pool_lbl': 'Pool (not grouped)',
   'man.exp_needs_refresh': 'Refresh from Zerodha to see P&L at expiry.',
   'man.alert_select_month': 'Select a month first.',

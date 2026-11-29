@@ -28,6 +28,16 @@ class ManPnlHistoryRepository(SqlRepository[ManPnlHistorySchema, ManPnlHistoryMo
         )
         return [self._to_schema(r) for r in rows]
 
+    def list_totals(self, total_id: str) -> list[ManPnlHistorySchema]:
+        """Every tile's month-total row (all underlyings and months), ordered by date."""
+        rows = (
+            self._db.query(ManPnlHistoryModel)
+            .filter(ManPnlHistoryModel.group_id == total_id)
+            .order_by(ManPnlHistoryModel.date)
+            .all()
+        )
+        return [self._to_schema(r) for r in rows]
+
     def replace_day(
         self, day: _date, underlying: str, expiry_month: str, rows: list[dict[str, Any]]
     ) -> None:

@@ -90,7 +90,7 @@ def _body(now, exp, gnow, notes=None, month="JAN", und="BANKNIFTY"):
 
 def test_history_empty(client):
     r = client.get(HIST + "?month=JAN&und=BANKNIFTY")
-    assert r.status_code == 200 and r.json() == {"days": []}
+    assert r.status_code == 200 and r.json() == {"days": [], "portfolio": []}
 
 
 def test_history_days_in_date_order_with_groups_and_total(client, db_session):
@@ -125,7 +125,27 @@ def test_history_tiles_are_isolated(client):
     client.put(HIST, json=_body(1, 1, 1))
     client.put(HIST, json=_body(9, 9, 9, und="NIFTY"))
     assert client.get(HIST + "?month=JAN&und=BANKNIFTY").json()["days"][0]["total"]["pnl_now"] == 1
-    assert client.get(HIST + "?month=FEB&und=BANKNIFTY").json() == {"days": []}
+    assert client.get(HIST + "?month=FEB&und=BANKNIFTY").json()["days"] == []
+
+
+def test_history_portfolio_line_sums_every_tile_per_day(client, db_session):
+    svc = ManPnlHistoryService(db_session)
+    today = date.today()
+    yday = today - timedelta(days=1)
+    svc.record(ManPnlRecordRequest(**_body(100, 0, 0)), day=yday)                        # BANKNIFTY JAN
+    svc.record(ManPnlRecordRequest(**_body(-40, 0, 0, und="NIFTY")), day=yday)           # NIFTY JAN
+    svc.record(ManPnlRecordRequest(**_body(25, 0, 0, und="NIFTY", month="FEB")), day=yday)
+    svc.record(ManPnlRecordRequest(**_body(300, 0, 0, und="NIFTY")), day=today)          # only one tile today
+
+    # The portfolio line is the same whichever tile the page asks for, incl. a tile with no days.
+    for q in ("?month=JAN&und=BANKNIFTY", "?month=DEC&und=NIFTY"):
+        pf = client.get(HIST + q).json()["portfolio"]
+        assert pf == [
+            {"date": yday.isoformat(), "pnl_now": 85.0, "tiles": 3},
+            {"date": today.isoformat(), "pnl_now": 300.0, "tiles": 1},
+        ]
+    # Group rows never count, only each tile's total.
+    assert client.get(HIST + "?month=JAN&und=BANKNIFTY").json()["days"][0]["total"]["pnl_now"] == 100
 
 
 def test_history_without_params_keeps_the_portfolio_list(client):

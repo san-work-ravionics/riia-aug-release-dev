@@ -327,6 +327,7 @@ export default {
   'man.closed_lbl': "Clôturé",
   'man.closed_title': "Jambe clôturée : son P&L réalisé reste dans ce groupe",
   'man.total_lbl': 'Total',
+  'man.portfolio_total_lbl': 'Total du portefeuille',
   'man.pool_lbl': 'Pool (hors groupe)',
   'man.exp_needs_refresh': "Actualisez depuis Zerodha pour voir le P&L à l'échéance.",
   'man.alert_select_month': "Sélectionnez d'abord un mois.",

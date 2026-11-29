@@ -327,6 +327,7 @@ export default {
   'man.closed_lbl': "Gesloten",
   'man.closed_title': "Gesloten leg: de gerealiseerde W&V blijft in deze groep",
   'man.total_lbl': 'Totaal',
+  'man.portfolio_total_lbl': 'Portefeuille totaal',
   'man.pool_lbl': 'Pool (niet gegroepeerd)',
   'man.exp_needs_refresh': 'Ververs vanuit Zerodha om W&V bij expiratie te zien.',
   'man.alert_select_month': 'Selecteer eerst een maand.',

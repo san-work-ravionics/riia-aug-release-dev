@@ -55,7 +55,16 @@ class ManPnlDay(BaseModel):
     total: ManPnlPoint | None = None
 
 
+class ManPnlPortfolioDay(BaseModel):
+    """Whole-portfolio P&L on one day: the sum of every tile's month total recorded that day."""
+
+    date: str
+    pnl_now: float
+    tiles: int
+
+
 class ManPnlHistoryResponse(BaseModel):
     """GET /api/v1/portfolio/man-pnl-history?month=&und= (manoeuvre.js manLoadHistory())."""
 
     days: list[ManPnlDay]
+    portfolio: list[ManPnlPortfolioDay] = Field(default_factory=list)
