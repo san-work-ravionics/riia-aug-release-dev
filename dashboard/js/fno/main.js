@@ -52,6 +52,7 @@ import {
   manSaveCsv,
   manRefreshLive,
 } from './manoeuvre.js';
+import { loadManoeuvreAdvice } from './manoeuvre-advice.js';
 import { loadKiteStatus, kiteLogin, kiteHandleLoginReturn } from './kite-session.js';
 
 // ── Window bindings for inline onclick= attributes ────────────────────────────
@@ -83,6 +84,7 @@ window.manSaveName      = manSaveName;
 window.manToggleView    = manToggleView;
 window.manSaveCsv       = manSaveCsv;
 window.manRefreshLive   = manRefreshLive;   // F46 P2 — Refresh from Zerodha (Manoeuvre live view)
+window.loadManoeuvreAdvice = loadManoeuvreAdvice;  // F47 P3 — Behaviour advice panel
 
 import { init as loadEquityScenarios } from '../scenarios/equity-scenarios.js';
 import { initI18n, setLanguage, applyTranslations } from '../shared/i18n.js';
