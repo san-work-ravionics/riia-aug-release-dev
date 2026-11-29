@@ -9,7 +9,9 @@ untouched.
 
 Configuration (environment only, never Settings/YAML, never logged):
   * ``RITA_KITE_PUSH_URL`` — prod base URL, must start with ``https://`` (else ``insecure_url``)
-  * ``RITA_KITE_PUSH_KEY`` — shared key sent in ``X-RITA-Kite-Push-Key``
+  * ``RITA_KITE_PUSH_KEY`` — shared key sent in ``X-RITA-Kite-Push-Key``; at least
+    ``MIN_PUSH_KEY_CHARS`` (32) characters, else it counts as unset (push: ``key_too_short``,
+    nothing sent; receive route: disabled → 404). Log code ``kite.push_key_too_short``.
 
 Behaviour: one PUT, at most one retry (on a network error or a 5xx; never on a 4xx), timeout
 from ``settings.integrations.kite_session_push_timeout_seconds``, redirects not followed (a
@@ -20,6 +22,9 @@ from __future__ import annotations
 
 import hmac
 import os
+import threading
+import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
@@ -44,8 +49,12 @@ OUTCOME_REJECTED = "rejected"          # prod 4xx (bad key, token_invalid, not_c
 OUTCOME_SERVER_ERROR = "server_error"  # prod 5xx after the retry
 OUTCOME_UNREACHABLE = "unreachable"    # network error / timeout after the retry
 OUTCOME_FAILED = "failed"              # anything else (unexpected)
+OUTCOME_KEY_TOO_SHORT = "key_too_short"  # RITA_KITE_PUSH_KEY < MIN_PUSH_KEY_CHARS — nothing sent
 OUTCOMES = (OUTCOME_STORED, OUTCOME_DISABLED, OUTCOME_INSECURE_URL, OUTCOME_NO_SESSION,
-            OUTCOME_REJECTED, OUTCOME_SERVER_ERROR, OUTCOME_UNREACHABLE, OUTCOME_FAILED)
+            OUTCOME_REJECTED, OUTCOME_SERVER_ERROR, OUTCOME_UNREACHABLE, OUTCOME_FAILED,
+            OUTCOME_KEY_TOO_SHORT)
+
+MIN_PUSH_KEY_CHARS = 32   # secrets.token_urlsafe(32) gives 43
 
 _MAX_ATTEMPTS = 2   # the first try + one retry
 
@@ -64,9 +73,18 @@ def _env(name: str) -> str:
     return (os.environ.get(name) or "").strip()
 
 
+def _push_key() -> str:
+    """``RITA_KITE_PUSH_KEY``, or ``""`` when unset or shorter than ``MIN_PUSH_KEY_CHARS``."""
+    key = _env(ENV_PUSH_KEY)
+    if key and len(key) < MIN_PUSH_KEY_CHARS:
+        log.warning("kite.push_key_too_short", min_chars=MIN_PUSH_KEY_CHARS)
+        return ""
+    return key
+
+
 def push_configured() -> bool:
-    """Both push env vars are set (the URL may still be refused as insecure)."""
-    return bool(_env(ENV_PUSH_URL)) and bool(_env(ENV_PUSH_KEY))
+    """The push URL and a long-enough push key are set (the URL may still be refused)."""
+    return bool(_env(ENV_PUSH_URL)) and bool(_push_key())
 
 
 def _secure_base_url(raw: str) -> Optional[str]:
@@ -93,9 +111,12 @@ def push_kite_token(
 ) -> PushResult:
     """PUT the token to prod. Returns a ``PushResult``; never raises."""
     try:
-        raw_url, key = _env(ENV_PUSH_URL), _env(ENV_PUSH_KEY)
-        if not raw_url or not key:
+        raw_url, raw_key = _env(ENV_PUSH_URL), _env(ENV_PUSH_KEY)
+        if not raw_url or not raw_key:
             return _log(PushResult(OUTCOME_DISABLED))
+        key = _push_key()
+        if not key:
+            return _log(PushResult(OUTCOME_KEY_TOO_SHORT))
         base = _secure_base_url(raw_url)
         if base is None:
             return _log(PushResult(OUTCOME_INSECURE_URL))
@@ -138,13 +159,14 @@ def push_kite_token(
 
 # ── Receiver side (prod) — the push-key gate used by PUT /api/v1/kite/session ──
 def receive_enabled() -> bool:
-    """The receive route exists only when ``RITA_KITE_PUSH_KEY`` is set (else 404)."""
-    return bool(_env(ENV_PUSH_KEY))
+    """The receive route exists only when ``RITA_KITE_PUSH_KEY`` is set and at least
+    ``MIN_PUSH_KEY_CHARS`` long (else 404)."""
+    return bool(_push_key())
 
 
 def push_key_matches(candidate: Optional[str]) -> bool:
     """Constant-time compare of the presented header with ``RITA_KITE_PUSH_KEY``."""
-    expected = _env(ENV_PUSH_KEY)
+    expected = _push_key()
     if not expected or not isinstance(candidate, str) or not candidate:
         return False
     return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
@@ -153,3 +175,53 @@ def push_key_matches(candidate: Optional[str]) -> bool:
 def receive_requires_https() -> bool:
     """In production (``RITA_ENV=production``) the token may only arrive over HTTPS."""
     return get_settings().env == "production"
+
+
+class FailedKeyLimiter:
+    """Per-client sliding window of FAILED push-key checks (in process, thread-safe).
+
+    Only failures are recorded, so a stranger hammering the route cannot use up the valid daily
+    push's allowance (all traffic reaches the container from one Docker bridge IP, which is why
+    slowapi's per-peer limit is not used here). Bounded: at most ``max_clients`` tracked clients,
+    the oldest dropped first.
+    """
+
+    def __init__(self, max_failures: int = 10, window_seconds: float = 60.0,
+                 max_clients: int = 1024, clock=time.monotonic) -> None:
+        self._max = max_failures
+        self._window = window_seconds
+        self._max_clients = max_clients
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._fails: dict[str, deque] = {}
+
+    def _prune_locked(self, client: str, now: float) -> deque:
+        q = self._fails.get(client)
+        if q is None:
+            return deque()
+        while q and q[0] <= now - self._window:
+            q.popleft()
+        if not q:
+            del self._fails[client]
+        return q
+
+    def blocked(self, client: str) -> bool:
+        with self._lock:
+            return len(self._prune_locked(client, self._clock())) >= self._max
+
+    def record(self, client: str) -> None:
+        with self._lock:
+            now = self._clock()
+            q = self._prune_locked(client, now)
+            if client not in self._fails:
+                while len(self._fails) >= self._max_clients:
+                    self._fails.pop(next(iter(self._fails)))
+                self._fails[client] = q
+            q.append(now)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._fails.clear()
+
+
+FAILED_KEYS = FailedKeyLimiter()

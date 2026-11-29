@@ -32,7 +32,7 @@ FAKE_KEY = "fakekey123"
 FAKE_SECRET = "FAKESECRETabcdefghijklmnop0123"
 FAKE_REQ = "FAKEREQUESTabcdefghijklmn456"
 FAKE_ACCESS = "FAKEACCESSabcdefghijklmnop789"
-FAKE_PUSH_KEY = "FAKEPUSHKEYzyxwvutsrqponmlk9876"
+FAKE_PUSH_KEY = "FAKEPUSHKEYzyxwvutsrqponmlk9876543210"   # >= 32 chars (MIN_PUSH_KEY_CHARS)
 FAKE_PROD = "https://prod.example.test"
 
 PUSH = "/api/v1/kite/session"
@@ -44,10 +44,12 @@ SECRET_STRINGS = (FAKE_SECRET, FAKE_REQ, FAKE_ACCESS, FAKE_PUSH_KEY)
 @pytest.fixture(autouse=True)
 def _reset_state(monkeypatch):
     kc.reset_process_state()
+    ktp.FAILED_KEYS.clear()
     for name in (ktp.ENV_PUSH_URL, ktp.ENV_PUSH_KEY):
         monkeypatch.delenv(name, raising=False)
     yield
     kc.reset_process_state()
+    ktp.FAILED_KEYS.clear()
 
 
 def _assert_no_secrets(*texts: str) -> None:
@@ -477,3 +479,75 @@ def test_p3_files_not_git_ignored():
     res = subprocess.run(["git", "-C", str(root), "check-ignore", "--no-index", *files],
                          capture_output=True, text=True, timeout=30)
     assert res.returncode == 1 and res.stdout.strip() == "", res.stdout
+
+
+# ── Review fixes: body parsed after auth (A1), fail-only limit (A2), min key length (A3) ──
+
+def _put_raw(client, content: bytes, key=FAKE_PUSH_KEY, headers=None):
+    h = {"Content-Type": "application/json", **(headers or {})}
+    if key is not None:
+        h[ktp.PUSH_KEY_HEADER] = key
+    return client.put(PUSH, content=content, headers=h)
+
+
+@pytest.mark.parametrize("raw", [
+    json.dumps(FAKE_ACCESS).encode(),                     # JSON string
+    json.dumps([FAKE_ACCESS]).encode(),                   # JSON array
+    json.dumps(12345).encode(),                           # JSON number
+    b"{not json " + FAKE_ACCESS.encode(),                 # unreadable
+    b"",                                                  # empty
+])
+def test_route_non_object_body_422_never_echoes(enabled, client, raw):
+    resp = _put_raw(client, raw)
+    assert resp.status_code == 422 and resp.json() == {"status": "invalid_body"}
+    assert FAKE_ACCESS not in resp.text
+    assert enabled.kite.requests == [] and enabled.repo.load() is None
+
+
+@pytest.mark.parametrize("raw", [b"{broken", json.dumps([FAKE_ACCESS]).encode()])
+def test_route_disabled_returns_404_for_any_body(env, client, raw):
+    resp = _put_raw(client, raw)
+    assert resp.status_code == 404
+    assert FAKE_ACCESS not in resp.text
+
+
+def test_route_bad_key_with_bad_body_is_401_not_422(enabled, client):
+    resp = _put_raw(client, json.dumps([FAKE_ACCESS]).encode(), key="wrong-key")
+    assert resp.status_code == 401
+    assert FAKE_ACCESS not in resp.text
+
+
+def test_failed_key_limit_counts_only_failures_per_client(enabled, client):
+    stranger = {"X-Forwarded-For": "203.0.113.9, 10.0.0.1"}
+    owner = {"X-Forwarded-For": "198.51.100.7"}
+    for _ in range(10):
+        assert _put(client, key="wrong-key", headers=stranger).status_code == 401
+    assert _put(client, key="wrong-key", headers=stranger).status_code == 429
+    assert _put(client, headers=stranger).status_code == 429          # blocked client stays blocked
+    # the owner's valid pushes are unaffected and never count
+    for _ in range(12):
+        assert _put(client, headers=owner).status_code == 200
+
+
+def test_failed_key_limiter_window_expires():
+    t = [0.0]
+    lim = ktp.FailedKeyLimiter(max_failures=2, window_seconds=60, clock=lambda: t[0])
+    lim.record("a")
+    lim.record("a")
+    assert lim.blocked("a") and not lim.blocked("b")
+    t[0] = 61.0
+    assert not lim.blocked("a")
+
+
+def test_short_push_key_disables_route_and_push(env, client, monkeypatch):
+    short = "x" * (ktp.MIN_PUSH_KEY_CHARS - 1)
+    monkeypatch.setenv(ktp.ENV_PUSH_KEY, short)
+    assert ktp.receive_enabled() is False
+    resp = _put(client, key=short)
+    assert resp.status_code == 404 and env.repo.load() is None
+
+    monkeypatch.setenv(ktp.ENV_PUSH_URL, FAKE_PROD)
+    prod = Prod()
+    res = ktp.push_kite_token(FAKE_ACCESS, NOW, transport=httpx.MockTransport(prod))
+    assert res.outcome == ktp.OUTCOME_KEY_TOO_SHORT and prod.requests == []
+    assert ktp.push_configured() is False
