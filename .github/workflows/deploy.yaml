@@ -176,6 +176,26 @@ jobs:
       # Split into short SSH calls so no single session is killed by OOM.
       # Stop + prune BEFORE pull so old image layers are freed first.
 
+      # Back up prod rita.db on EC2 BEFORE the container swap, so a new migration (applied at
+      # container start) can always be rolled back. Online-safe sqlite3 .backup (cp fallback).
+      # Fails the deploy if the DB exists but the backup could not be written.
+      - name: Backup rita.db on EC2
+        run: |
+          ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.AWS_EC2_IP }} '
+            set -e
+            DB=/opt/rita_output/rita.db
+            if [ ! -f "$DB" ]; then echo "No rita.db yet (first deploy) - skipping backup"; exit 0; fi
+            [ -w /opt/rita_backups ] || { sudo -n mkdir -p /opt/rita_backups && sudo -n chown "$(id -u):$(id -g)" /opt/rita_backups; }
+            OUT=/opt/rita_backups/rita-auto-$(date -u +%Y%m%d-%H%M%S)-pre-${{ github.sha }}.db
+            if command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DB" ".backup $OUT"; else cp -p "$DB" "$OUT"; fi
+            test -s "$OUT"
+            gzip -f "$OUT"
+            test -s "$OUT.gz"
+            echo "rita.db backed up to $OUT.gz ($(du -h "$OUT.gz" | cut -f1)); free on /opt: $(df -h /opt | awk "NR==2{print \$4}")"
+            # Rolling: keep the 5 newest automatic backups; manual backups (rita-YYYY...) are never touched
+            ls -1t /opt/rita_backups/rita-auto-*.db.gz | tail -n +6 | xargs -r rm -f
+          '
+
       - name: Backup models from EC2
         run: |
           mkdir -p /tmp/rita_models_backup
