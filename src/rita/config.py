@@ -218,6 +218,19 @@ class ManoeuvreHistorySettings(BaseSettings):
     (trades / orders / positions / instruments / quote) is shared by the per-tile capture tasks
     of one Refresh. ``console_backfill_enabled`` / ``console_user_ids``: the F42 Console import
     back-fills events only when enabled, and (when the list is not empty) only for those users.
+
+    F47 Phase 2 — behaviour analytics (``GET /api/v1/experience/fno/manoeuvre/behaviour``):
+    ``min_rolls`` / ``min_exits`` / ``min_loss_episodes`` / ``min_closed_groups`` are the minimum
+    history (Q3) before a pattern returns numbers; below it the pattern is
+    ``not_enough_history`` (``no_history`` at 0) with its count and the count it needs.
+    ``roll_tested_band_pct``: a rolled leg is ``tested`` when the capture spot is beyond its
+    strike or within this fraction of it (CE ``(spot-K)/K``, PE ``(K-spot)/K`` >= -band).
+    ``exit_dte_buckets``: inclusive upper bounds of the exit DTE buckets (ascending, >= 0; the
+    last bucket is open-ended). ``early_exit_min_dte``: a profitable exit at or above this DTE
+    counts as early profit taking. ``loss_trigger_pnl``: a group is red when
+    ``pnl_now < -loss_trigger_pnl``. ``loss_response_window_trading_days``: trading days after
+    the red day searched for the response. ``close_pnl_max_gap_trading_days``: how many trading
+    days before expiry the P&L-at-close row of an expired group may be (0 = expiry day only).
     """
 
     model_config = SettingsConfigDict(extra="forbid")
@@ -226,6 +239,26 @@ class ManoeuvreHistorySettings(BaseSettings):
     kite_fetch_ttl_seconds: float = Field(default=20.0, ge=0, le=600)
     console_backfill_enabled: bool = True
     console_user_ids: list[str] = Field(default_factory=list)
+    # F47 Phase 2 — behaviour analytics thresholds (Q3 resolved, see REQUIREMENTS.md).
+    min_rolls: int = Field(default=3, ge=1, le=1000)
+    min_exits: int = Field(default=5, ge=1, le=1000)
+    min_loss_episodes: int = Field(default=3, ge=1, le=1000)
+    min_closed_groups: int = Field(default=5, ge=1, le=1000)
+    roll_tested_band_pct: float = Field(default=0.01, ge=0, le=0.2)
+    exit_dte_buckets: list[int] = Field(default_factory=lambda: [0, 2, 7, 14])
+    early_exit_min_dte: int = Field(default=3, ge=0, le=60)
+    loss_trigger_pnl: float = Field(default=0.0, ge=0)
+    loss_response_window_trading_days: int = Field(default=5, ge=1, le=30)
+    close_pnl_max_gap_trading_days: int = Field(default=0, ge=0, le=5)
+
+    @field_validator("exit_dte_buckets")
+    @classmethod
+    def _buckets_ascending(cls, v: list[int]) -> list[int]:
+        if not v or len(v) > 10:
+            raise ValueError("exit_dte_buckets must have 1 to 10 bounds")
+        if any(b < 0 for b in v) or any(b2 <= b1 for b1, b2 in zip(v, v[1:])):
+            raise ValueError("exit_dte_buckets must be >= 0 and strictly ascending")
+        return v
 
 
 class TradeAnalysisSettings(BaseSettings):

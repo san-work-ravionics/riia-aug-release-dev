@@ -33,6 +33,17 @@ class ManGroupAssignmentRepository(
         row = self._row(underlying, expiry_month)
         return self._to_schema(row) if row is not None else None
 
+    def list_for_und(self, underlying: str) -> list[ManGroupAssignmentSchema]:
+        """F47 Phase 2 (read-only): the group setup of every month tile of one underlying,
+        ordered by expiry_month."""
+        rows = (
+            self._db.query(ManGroupAssignmentModel)
+            .filter(ManGroupAssignmentModel.underlying == underlying)
+            .order_by(ManGroupAssignmentModel.expiry_month)
+            .all()
+        )
+        return [self._to_schema(r) for r in rows]
+
     def save_for_und_month(
         self,
         underlying: str,

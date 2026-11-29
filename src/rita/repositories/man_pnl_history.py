@@ -38,6 +38,23 @@ class ManPnlHistoryRepository(SqlRepository[ManPnlHistorySchema, ManPnlHistoryMo
         )
         return [self._to_schema(r) for r in rows]
 
+    def list_for_und(
+        self, underlying: str, expiry_month: str | None = None, exclude_group_id: str = "total",
+    ) -> list[ManPnlHistorySchema]:
+        """F47 Phase 2 (read-only): the group rows of one underlying (optionally one month tile),
+        without the ``exclude_group_id`` month-total rows, ordered by (date, expiry_month,
+        group_id)."""
+        q = self._db.query(ManPnlHistoryModel).filter(
+            ManPnlHistoryModel.underlying == underlying,
+            ManPnlHistoryModel.group_id != exclude_group_id,
+        )
+        if expiry_month:
+            q = q.filter(ManPnlHistoryModel.expiry_month == expiry_month)
+        rows = q.order_by(
+            ManPnlHistoryModel.date, ManPnlHistoryModel.expiry_month, ManPnlHistoryModel.group_id
+        ).all()
+        return [self._to_schema(r) for r in rows]
+
     def replace_day(
         self, day: _date, underlying: str, expiry_month: str, rows: list[dict[str, Any]]
     ) -> None:
