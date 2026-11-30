@@ -239,6 +239,8 @@ jobs:
               -e RITA_GOOGLE_CLIENT_SECRET='${{ secrets.GOOGLE_CLIENT_SECRET }}' \
               -e RITA_BASE_URL='${{ secrets.RITA_BASE_URL }}' \
               -e KITE_API_KEY='${{ secrets.KITE_API_KEY }}' \
+              -e KITE_API_SECRET='${{ secrets.KITE_API_SECRET }}' \
+              -e KITE_REDIRECT_URL='https://riia.ravionics.nl/api/v1/kite/callback' \
               -e RITA_KITE_PUSH_KEY='${{ secrets.RITA_KITE_PUSH_KEY }}' \
               -v /opt/rita_input:/app/data \
               -v /opt/rita_output:/app/rita_output \
