@@ -213,7 +213,7 @@ def test_every_template_interpolation_is_escaped_or_numeric():
 def test_tier_read_only_and_logging_hygiene_of_new_python_modules():
     router = (SRC / "api/experience/fno_trade_analytics.py").read_text(encoding="utf-8")
     assert "Repo" not in router and "repositories" not in router and "commit" not in router.replace("no commit", "")
-    assert "kite_middleware_client as kmc" in router and router.count("kmc.fetch_instrument_master_nfo") == 1
+    assert "kite_market_data as kmc" in router and router.count("kmc.fetch_instrument_master_nfo") == 1
     svc = (SRC / "services/fno_trade_analytics_service.py").read_text(encoding="utf-8")
     assert "kite_middleware_client" not in svc and "kmc" not in svc
     for p in NEW_PY:

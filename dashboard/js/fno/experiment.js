@@ -2,7 +2,7 @@
 // Backtest via RITA backend: /api/experience/fno/experiment-backtest
 // Data refresh via fno-margin-fetch middleware: /api/experiment/fetch-data
 
-import { apiFetch, kiteFetch } from './api.js';
+import { apiFetch, api } from './api.js';
 import { mkChart } from '../shared/charts.js';
 
 const _fmtRs = v => v != null ? '₹' + Math.abs(v).toLocaleString('en-IN', { maximumFractionDigits: 0 }) : '—';
@@ -165,16 +165,16 @@ export async function loadExperiment() {
 
 export async function fetchExpData() {
   _setEl('exp-fetch-status', 'Fetching from Kite API...');
-  const data = await kiteFetch('/api/experiment/fetch-data', { method: 'POST' });
+  const data = await api('/api/v1/workflow/fno/experiment-fetch-data', { method: 'POST', body: JSON.stringify({}) });
   if (!data) {
-    _setEl('exp-fetch-status', '✗ Cannot reach Kite middleware');
+    _setEl('exp-fetch-status', '✗ Cannot reach Kite — not logged in or session expired');
     return;
   }
-  if (data.success) {
+  if (data.rows != null) {
     _setEl('exp-fetch-status', `✓ ${data.rows} trading days fetched`);
     loadExperiment();
   } else {
-    _setEl('exp-fetch-status', `✗ ${data.error}`);
+    _setEl('exp-fetch-status', `✗ ${data.detail || 'Unknown error'}`);
   }
 }
 

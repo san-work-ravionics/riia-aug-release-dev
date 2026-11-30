@@ -136,22 +136,15 @@ class DatabaseSettings(BaseSettings):
 
 
 class IntegrationsSettings(BaseSettings):
-    """Settings for best-effort local-dev-only external middleware integrations.
+    """Settings for external integration clients (Kite Connect).
 
-    No credential fields live here — e.g. the Kite API key/secret/access-token for
-    `fno-margin-fetch` stay entirely inside that service's own local config, outside
-    this workspace (F39 Phase 2 addendum).
-
-    F46 Phase 1 (direct Kite client): credentials are never Settings fields either.
+    No credential fields live here — credentials are never Settings fields.
     Only the *file names* of the git-ignored key file and session file live here;
     ``services/kite_credentials.py`` reads KITE_API_KEY / KITE_API_SECRET /
     KITE_REDIRECT_URL from the environment first, then from that key file, on each call.
     """
 
     model_config = SettingsConfigDict(extra="forbid")
-
-    # Middleware runs on :8001 (RITA itself is :8000). Env FNO_MARGIN_FETCH_BASE_URL overrides.
-    fno_margin_fetch_base_url: str = "http://localhost:8001"
 
     # F46 Phase 1 — direct Kite Connect REST client + daily login (no secrets here).
     kite_api_base_url: str = "https://api.kite.trade"
@@ -691,8 +684,6 @@ class Settings(BaseSettings):
             merged.setdefault("model", {})["path"] = v
         if (v := os.environ.get("RITA_CHAT_EMBED_MODEL_PATH")):
             merged.setdefault("chat", {})["embed_model_path"] = v
-        if (v := os.environ.get("FNO_MARGIN_FETCH_BASE_URL")):
-            merged.setdefault("integrations", {})["fno_margin_fetch_base_url"] = v
         # F44 P3: RITA_GOAL_WARM_ON_STARTUP=0 turns the model-run warm-up thread off (tests).
         if (v := os.environ.get("RITA_GOAL_WARM_ON_STARTUP")) is not None:
             merged.setdefault("goal_selection", {})["warm_on_startup"] = v.strip().lower() in (

@@ -18,7 +18,7 @@ from rita.auth import get_current_user
 from rita.config import get_settings
 from rita.models.user import UserModel
 from rita.schemas.fno_trade_analysis import TradeAnalysisLiveResponse
-from rita.services import kite_middleware_client as kmc
+from rita.services import kite_market_data as kmc
 from rita.services.fno_trade_analysis_service import build_live_payload
 
 router = APIRouter(prefix="/api/v1/experience/fno", tags=["experience:fno-trade-analysis"])

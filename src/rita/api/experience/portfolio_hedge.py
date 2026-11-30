@@ -24,7 +24,7 @@ from rita.repositories.user_portfolio import UserPortfolioRepo
 from rita.repositories.user_portfolio_key import UserPortfolioKeyRepo
 from rita.services.user_portfolio_service import portfolio_currency, portfolio_total
 from rita.schemas.user_portfolio import HoldingItem
-from rita.services.kite_middleware_client import fetch_put_premium, put_premium_from_csv
+from rita.services.kite_market_data import fetch_put_premium, put_premium_from_csv
 
 router = APIRouter(prefix="/api/v1/experience/fno", tags=["experience:portfolio-hedge"])
 

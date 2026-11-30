@@ -798,7 +798,7 @@ def test_api_parameter_validation_matrix(client, api_user, db_session, qs, code)
 
 def test_api_envelope_always_present_even_when_unavailable_and_lots_param_never_calls_middleware(
         client, api_user, db_session, monkeypatch):
-    from rita.services import kite_middleware_client as kmc
+    from rita.services import kite_market_data as kmc
 
     def boom(*a, **k):
         raise AssertionError("middleware must not be called by spot-vs-pnl")

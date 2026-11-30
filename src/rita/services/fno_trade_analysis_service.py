@@ -21,14 +21,13 @@ from rita.schemas.fno_trade_analysis import (
     TradeKpis,
     TradeRow,
 )
-from rita.services.kite_middleware_client import ClientResult
+from rita.services.kite_market_data import ClientResult
 
 HISTORY_NOTE = (
-    "Kite exposes only the current trading day. History accrues from the first daily "
-    "snapshot taken by the middleware; Console imports (Phase 2) will backfill earlier days."
+    "Kite exposes only the current trading day. History accrues from Console imports."
 )
 _TERMINAL_STATUSES = {"COMPLETE", "REJECTED", "CANCELLED"}
-_FAIL_PRIORITY = ["token_expired", "middleware_unreachable", "bad_response", "upstream_error"]
+_FAIL_PRIORITY = ["token_expired", "not_logged_in", "not_configured", "kite_error", "unreachable"]
 
 
 def _num(v: Any) -> Optional[float]:

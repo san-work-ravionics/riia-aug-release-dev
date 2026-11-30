@@ -3036,7 +3036,7 @@ def algo_check_now(
 
     from rita.repositories.algo_repository import AlgoRepository
     from rita.schemas.algo import AlgoSignalOut
-    from rita.services.kite_middleware_client import fetch_kite_quote
+    from rita.services.kite_market_data import fetch_kite_quote
 
     repo = AlgoRepository(db)
     algo = repo.find_by_id(algo_id)

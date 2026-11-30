@@ -17,7 +17,7 @@ from rita.schemas import fno_trade_analytics as sch
 from rita.services.fno_trade_analytics_service import (
     AnalyticsParams, FnoTradeAnalyticsService, lot_info_from_master,
 )
-from rita.services.kite_middleware_client import ClientResult
+from rita.services.kite_market_data import ClientResult
 from tests.unit.f42_p3_helpers import fill, seed
 
 TODAY = date(2026, 10, 12)
@@ -213,7 +213,7 @@ def test_api_empty_state_and_bad_underlying(client, user):
 
 def test_api_responses_validate_and_no_commit(client, user, db_session, monkeypatch):
     seed(db_session, "u-api", _book(), SPOT, LEDGER)
-    monkeypatch.setattr(router_mod.kmc, "fetch_instrument_master_nfo", lambda: ClientResult(None, "middleware_unreachable"))
+    monkeypatch.setattr(router_mod.kmc, "fetch_instrument_master_nfo", lambda: ClientResult(None, "unreachable"))
     monkeypatch.setattr(Session, "commit", MagicMock(side_effect=AssertionError("commit on GET")))
     models = dict(zip(PANELS, [sch.FoundationResponse, sch.OvertradingResponse, sch.BuildupResponse,
                                sch.MarketTurnResponse, sch.MarginTrapResponse, sch.SuggestionsResponse]))
@@ -227,7 +227,7 @@ def test_api_responses_validate_and_no_commit(client, user, db_session, monkeypa
 
 def test_kite_master_down_gives_lots_unavailable_rest_unchanged(client, user, db_session, monkeypatch):
     seed(db_session, "u-api", _book(), SPOT, LEDGER)
-    monkeypatch.setattr(router_mod.kmc, "fetch_instrument_master_nfo", lambda: ClientResult(None, "middleware_unreachable"))
+    monkeypatch.setattr(router_mod.kmc, "fetch_instrument_master_nfo", lambda: ClientResult(None, "unreachable"))
     down = client.get(BASE + "buildup").json()
     assert down["lots"]["lots_available"] is False and down["lots"]["lots_basis"] == "unknown"
     assert all(r["long_lots"] is None for r in down["timeline"])

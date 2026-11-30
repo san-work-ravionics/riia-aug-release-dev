@@ -83,6 +83,8 @@ _ALLOWED_GET_PATHS = frozenset({
     _PATH_POSITIONS, _PATH_QUOTE, _PATH_INSTRUMENTS_NFO, _PATH_ORDERS, _PATH_TRADES,
 })
 _SESSION_TOKEN_PATH = "/session/token"   # the ONLY POST
+# F46 P4 — historical day candles: validated by regex instead of the allow-list.
+_PATH_HISTORICAL_RE = re.compile(r"^/instruments/historical/\d+/day$")
 # 403 (not a TokenException) message per path; other paths keep _PLAN_MESSAGE.
 _PLAN_MESSAGES = {
     _PATH_ORDERS: _ORDER_HISTORY_PLAN_MESSAGE,
@@ -376,6 +378,60 @@ class KiteClient:
         with _state_lock:
             _instruments_cache.update({"date": today, "data": rows, "fail_until": 0.0})
         return KiteResult(data=rows)
+
+    def historical_day_candles(
+        self,
+        instrument_token: int,
+        from_date: date,
+        to_date: date,
+    ) -> KiteResult:
+        """GET /instruments/historical/{instrument_token}/day — daily OHLCV candles.
+
+        Path is validated against ``_PATH_HISTORICAL_RE`` (not in ``_ALLOWED_GET_PATHS``).
+        Returns ``KiteResult(data=candles_list)`` where each candle is a Kite
+        ``[datetime, open, high, low, close, volume, oi]`` list.  F46 P4.
+        """
+        path = f"/instruments/historical/{instrument_token}/day"
+        if not _PATH_HISTORICAL_RE.match(path):
+            log.warning("kite.historical_path_invalid", path=path, reason=REASON_KITE_ERROR)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Invalid historical data path.")
+
+        creds = self._load_credentials()
+        if creds is None:
+            return KiteResult(reason=REASON_NOT_CONFIGURED, message=_MSG[REASON_NOT_CONFIGURED])
+        session = self._repo.load()
+        if session is None:
+            return KiteResult(reason=REASON_NOT_LOGGED_IN, message=_MSG[REASON_NOT_LOGGED_IN])
+        expires_at = session_expires_at(session.saved_at, self._expiry_hour)
+        if self._now().astimezone(IST) >= expires_at or _is_flagged(session):
+            return KiteResult(reason=REASON_TOKEN_EXPIRED, message=_MSG[REASON_TOKEN_EXPIRED])
+
+        headers = {
+            "X-Kite-Version": _KITE_VERSION,
+            "Authorization": f"token {creds.api_key}:{session.access_token.get_secret_value()}",
+        }
+        params = [("from", from_date.isoformat()), ("to", to_date.isoformat())]
+        try:
+            with httpx.Client(transport=self._transport, timeout=self._timeout) as client:
+                resp = client.get(self._base_url + path, params=params, headers=headers)
+        except httpx.RequestError as exc:
+            log.warning("kite.request_failed", path=path, reason=REASON_UNREACHABLE, error=type(exc).__name__)
+            return KiteResult(reason=REASON_UNREACHABLE, message=_MSG[REASON_UNREACHABLE])
+        except Exception as exc:  # never raise
+            log.warning("kite.request_failed", path=path, reason=REASON_KITE_ERROR, error=type(exc).__name__)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Kite request failed.")
+
+        secrets = tuple(s for s in (session.access_token.get_secret_value(), creds.secret_value()) if s)
+        payload, err = self._parse_json(resp, path, session, secrets=secrets)
+        if err is not None:
+            return err
+        try:
+            candles = payload["data"]["candles"]
+        except (KeyError, TypeError):
+            log.warning("kite.bad_payload", path=path, reason=REASON_KITE_ERROR)
+            return KiteResult(reason=REASON_KITE_ERROR, message="Kite returned no candle data.")
+        log.info("kite.historical_candles", path=path, count=len(candles))
+        return KiteResult(data=candles)
 
     # ── Internals ─────────────────────────────────────────────────────────────
     def _get_list(self, path: str) -> KiteResult:

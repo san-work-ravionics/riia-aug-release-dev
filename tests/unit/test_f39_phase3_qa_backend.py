@@ -1,18 +1,18 @@
-"""QA gap-fill — F39 Phase 3 backend: kite client edge cases, kite-live route mapping,
-hedge-plan last_step handling. Mocked HTTP / repos only (no live fno-margin-fetch).
+"""QA gap-fill — F39 Phase 3 backend: kite_market_data edge cases (F46 P4 rewrite),
+kite-live route mapping, hedge-plan last_step handling. All Kite calls mocked at
+KiteClient level — no live Kite connection and no defunct fno-margin-fetch sidecar.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
-import httpx
 import pytest
 
-from rita.services import kite_middleware_client as kmc
-from rita.services.kite_middleware_client import fetch_kite_quote
+from rita.services.kite_client import KiteResult
+from rita.services.kite_market_data import fetch_kite_quote
 
-_HTTP = "rita.services.kite_middleware_client.httpx.request"
+_KCF = "rita.services.kite_market_data.KiteClient.from_settings"
 _ROUTE_CLIENT = "rita.api.experience.fno_kite_live.fetch_kite_quote"
 _KEY_REPO = "rita.services.hedge_plan_service.UserPortfolioKeyRepo"  # F44 P1: GET logic moved to HedgePlanService
 _PLAN_REPO = "rita.services.hedge_plan_service.UserHedgePlanRepo"  # F44 P1: GET logic moved to HedgePlanService
@@ -21,145 +21,140 @@ _SVC_KEY_REPO = "rita.services.hedge_plan_service.UserPortfolioKeyRepo"
 _SVC_PLAN_REPO = "rita.services.hedge_plan_service.UserHedgePlanRepo"
 
 
-@pytest.fixture(autouse=True)
-def _clear_cache() -> None:
-    kmc._reset_cache()
+def _kc(quote=None, instruments_nfo=None):
+    c = MagicMock()
+    c.quote.return_value = quote if quote is not None else KiteResult(reason="kite_error")
+    c.instruments_nfo.return_value = instruments_nfo if instruments_nfo is not None else KiteResult(data=[])
+    return c
 
 
-def _resp(status: int = 200, body: object = None) -> MagicMock:
-    r = MagicMock()
-    r.status_code = status
-    r.json.return_value = body
-    return r
+def _quote_data(key: str = "NSE:NIFTY 50", **fields) -> dict:
+    return {key: fields}
 
 
-def _quote_body(key: str = "NSE:NIFTY 50", **q: object) -> dict:
-    return {"success": True, "data": {key: q}}
-
-
-def _by_route(instruments: object, quotes: object):
-    def _side(method, url, **kw):
-        return instruments if url.endswith("/api/instruments") else quotes
-    return _side
-
-
-# ── kite_middleware_client edge cases (every failure -> None via one path) ───────────
+# ── kite_market_data edge cases (fetch_kite_quote via KiteClient) ─────────────
 
 class TestKiteClientFallbacks:
-    @pytest.mark.parametrize(
-        "effect",
-        [
-            httpx.ConnectError("refused"),
-            httpx.ReadTimeout("slow"),
-            httpx.ConnectTimeout("slow"),
-            httpx.RemoteProtocolError("bad"),
-        ],
-    )
-    def test_transport_errors_return_none(self, effect) -> None:
-        with patch(_HTTP, side_effect=effect):
+
+    def test_both_calls_fail_returns_none(self) -> None:
+        kc = _kc(
+            quote=KiteResult(reason="not_logged_in"),
+            instruments_nfo=KiteResult(reason="not_logged_in"),
+        )
+        with patch(_KCF, return_value=kc):
             assert fetch_kite_quote("NIFTY") is None
 
-    @pytest.mark.parametrize("status", [400, 401, 403, 404, 500, 502, 503])
-    def test_non_2xx_returns_none(self, status) -> None:
-        with patch(_HTTP, return_value=_resp(status, {"success": True})):
-            assert fetch_kite_quote("NIFTY") is None
+    def test_quote_ok_instruments_fail_returns_ltp_only(self) -> None:
+        kc = _kc(
+            quote=KiteResult(data=_quote_data(last_price=24100.0)),
+            instruments_nfo=KiteResult(reason="kite_error"),
+        )
+        with patch(_KCF, return_value=kc):
+            r = fetch_kite_quote("NIFTY")
+        assert r is not None and r["ltp"] == 24100.0 and r["lot_size"] is None
 
-    @pytest.mark.parametrize("body", [None, [], "text", 42, {}, {"success": "true"}, {"success": 1}])
-    def test_non_dict_or_non_true_success_returns_none(self, body) -> None:
-        with patch(_HTTP, return_value=_resp(200, body)):
-            assert fetch_kite_quote("NIFTY") is None
+    def test_empty_instrument_list_no_lot_size(self) -> None:
+        kc = _kc(
+            quote=KiteResult(data=_quote_data(last_price=24100.0)),
+            instruments_nfo=KiteResult(data=[]),
+        )
+        with patch(_KCF, return_value=kc):
+            r = fetch_kite_quote("NIFTY")
+        assert r is not None and r["lot_size"] is None
 
-    def test_empty_instrument_list_no_quote_returns_none(self) -> None:
-        side = _by_route(_resp(200, {"success": True, "instruments": []}), _resp(200, {"success": True, "data": {}}))
-        with patch(_HTTP, side_effect=side):
-            assert fetch_kite_quote("NIFTY") is None
-
-    def test_instruments_key_missing_or_null_does_not_raise(self) -> None:
-        for inst_body in ({"success": True}, {"success": True, "instruments": None}):
-            kmc._reset_cache()
-            side = _by_route(_resp(200, inst_body), _resp(200, _quote_body(last_price=10.0)))
-            with patch(_HTTP, side_effect=side):
-                r = fetch_kite_quote("NIFTY")
-            assert r == {"lot_size": None, "ltp": 10.0, "bid": None, "ask": None}
+    def test_instruments_data_none_does_not_raise(self) -> None:
+        kc = _kc(
+            quote=KiteResult(data=_quote_data(last_price=10.0)),
+            instruments_nfo=KiteResult(data=None),
+        )
+        with patch(_KCF, return_value=kc):
+            r = fetch_kite_quote("NIFTY")
+        assert r == {"lot_size": None, "ltp": 10.0, "bid": None, "ask": None}
 
     def test_malformed_instrument_entries_ignored(self) -> None:
-        body = {"success": True, "instruments": ["x", None, 3, {"name": "NIFTY", "lot_size": 75}]}
-        side = _by_route(_resp(200, body), _resp(200, {"success": False}))
-        with patch(_HTTP, side_effect=side):
-            assert fetch_kite_quote("NIFTY")["lot_size"] == 75
+        instr = ["x", None, 3, {"name": "NIFTY", "lot_size": 75}]
+        kc = _kc(
+            quote=KiteResult(data=_quote_data(last_price=1.0)),
+            instruments_nfo=KiteResult(data=instr),
+        )
+        with patch(_KCF, return_value=kc):
+            r = fetch_kite_quote("NIFTY")
+        assert r["lot_size"] == 75
 
     @pytest.mark.parametrize("bad", [0, -75, "75", 75.0, True, None])
     def test_invalid_lot_size_values_rejected(self, bad) -> None:
-        body = {"success": True, "instruments": [{"name": "NIFTY", "lot_size": bad}]}
-        side = _by_route(_resp(200, body), _resp(200, _quote_body(last_price=1.0)))
-        with patch(_HTTP, side_effect=side):
-            assert fetch_kite_quote("NIFTY")["lot_size"] is None
+        kc = _kc(
+            quote=KiteResult(data=_quote_data(last_price=1.0)),
+            instruments_nfo=KiteResult(data=[{"name": "NIFTY", "lot_size": bad}]),
+        )
+        with patch(_KCF, return_value=kc):
+            r = fetch_kite_quote("NIFTY")
+        assert r["lot_size"] is None
 
-    def test_ambiguous_lot_size_not_cached(self) -> None:
-        body = {"success": True, "instruments": [{"name": "NIFTY", "lot_size": 75}, {"name": "NIFTY", "lot_size": 25}]}
-        side = _by_route(_resp(200, body), _resp(200, _quote_body(last_price=1.0)))
-        with patch(_HTTP, side_effect=side) as m:
-            fetch_kite_quote("NIFTY")
-            fetch_kite_quote("NIFTY")
-        assert sum(c.args[1].endswith("/api/instruments") for c in m.call_args_list) == 2
+    def test_ambiguous_lot_size_is_none(self) -> None:
+        instr = [{"name": "NIFTY", "lot_size": 75}, {"name": "NIFTY", "lot_size": 25}]
+        kc = _kc(
+            quote=KiteResult(data=_quote_data(last_price=1.0)),
+            instruments_nfo=KiteResult(data=instr),
+        )
+        with patch(_KCF, return_value=kc):
+            r = fetch_kite_quote("NIFTY")
+        assert r["lot_size"] is None
 
     def test_other_instrument_contracts_do_not_make_lot_ambiguous(self) -> None:
-        body = {"success": True, "instruments": [
-            {"name": "NIFTY", "lot_size": 75}, {"name": "BANKNIFTY", "lot_size": 30}]}
-        side = _by_route(_resp(200, body), _resp(200, {"success": False}))
-        with patch(_HTTP, side_effect=side):
-            assert fetch_kite_quote("NIFTY")["lot_size"] == 75
+        instr = [{"name": "NIFTY", "lot_size": 75}, {"name": "BANKNIFTY", "lot_size": 30}]
+        kc = _kc(
+            quote=KiteResult(data=_quote_data(last_price=1.0)),
+            instruments_nfo=KiteResult(data=instr),
+        )
+        with patch(_KCF, return_value=kc):
+            r = fetch_kite_quote("NIFTY")
+        assert r["lot_size"] == 75
 
     def test_quote_missing_depth_gives_none_bid_ask(self) -> None:
-        side = _by_route(_resp(200, {"success": True, "instruments": []}), _resp(200, _quote_body(last_price=5.5)))
-        with patch(_HTTP, side_effect=side):
-            assert fetch_kite_quote("NIFTY") == {"lot_size": None, "ltp": 5.5, "bid": None, "ask": None}
+        kc = _kc(
+            quote=KiteResult(data=_quote_data(last_price=5.5)),
+            instruments_nfo=KiteResult(data=[]),
+        )
+        with patch(_KCF, return_value=kc):
+            r = fetch_kite_quote("NIFTY")
+        assert r == {"lot_size": None, "ltp": 5.5, "bid": None, "ask": None}
 
     @pytest.mark.parametrize("depth", [{"buy": [], "sell": []}, {"buy": None}, "junk", []])
     def test_quote_odd_depth_shapes_do_not_raise(self, depth) -> None:
-        side = _by_route(
-            _resp(200, {"success": True, "instruments": []}),
-            _resp(200, _quote_body(last_price=5.5, depth=depth)),
+        kc = _kc(
+            quote=KiteResult(data=_quote_data(last_price=5.5, depth=depth)),
+            instruments_nfo=KiteResult(data=[]),
         )
-        with patch(_HTTP, side_effect=side):
+        with patch(_KCF, return_value=kc):
             r = fetch_kite_quote("NIFTY")
         assert r is not None and r["ltp"] == 5.5
 
     def test_quote_entry_not_a_dict_returns_none(self) -> None:
-        side = _by_route(_resp(200, {"success": True, "instruments": []}),
-                         _resp(200, {"success": True, "data": {"NSE:NIFTY 50": "bad"}}))
-        with patch(_HTTP, side_effect=side):
+        kc = _kc(
+            quote=KiteResult(data={"NSE:NIFTY 50": "bad_string"}),
+            instruments_nfo=KiteResult(data=[]),
+        )
+        with patch(_KCF, return_value=kc):
             assert fetch_kite_quote("NIFTY") is None
 
     def test_unexpected_exception_is_swallowed(self) -> None:
-        with patch(_HTTP, side_effect=RuntimeError("boom")):
+        with patch(_KCF, side_effect=RuntimeError("boom")):
             assert fetch_kite_quote("NIFTY") is None
 
     def test_settings_failure_is_swallowed(self) -> None:
-        with patch("rita.services.kite_middleware_client.get_settings", side_effect=RuntimeError("cfg")):
-            assert fetch_kite_quote("NIFTY") is None
+        with patch("rita.services.kite_market_data.get_settings", side_effect=RuntimeError("cfg")):
+            with patch(_KCF, side_effect=RuntimeError("cfg")):
+                assert fetch_kite_quote("NIFTY") is None
 
-    def test_never_returns_margin_keys_even_if_server_sends_them(self) -> None:
-        q = _quote_body(last_price=1.0, margin={"required": 99})
-        side = _by_route(_resp(200, {"success": True, "instruments": [{"name": "NIFTY", "lot_size": 75}]}), _resp(200, q))
-        with patch(_HTTP, side_effect=side):
-            r = fetch_kite_quote("NIFTY", strike=24000, option_type="PE", quantity=75, transaction_type="BUY")
+    def test_never_returns_margin_keys(self) -> None:
+        kc = _kc(
+            quote=KiteResult(data=_quote_data(last_price=1.0, margin={"required": 99})),
+            instruments_nfo=KiteResult(data=[{"name": "NIFTY", "lot_size": 75}]),
+        )
+        with patch(_KCF, return_value=kc):
+            r = fetch_kite_quote("NIFTY", strike=24000, option_type="PE", quantity=75)
         assert set(r) == {"lot_size", "ltp", "bid", "ask"}
-
-    def test_timeout_value_is_short(self) -> None:
-        side = _by_route(_resp(200, {"success": True, "instruments": []}), _resp(200, {"success": False}))
-        with patch(_HTTP, side_effect=side) as m:
-            fetch_kite_quote("NIFTY")
-        assert all(c.kwargs["timeout"] <= 2.0 for c in m.call_args_list)
-
-    def test_banknifty_uses_index_quote_key(self) -> None:
-        side = _by_route(_resp(200, {"success": True, "instruments": []}),
-                         _resp(200, _quote_body("NSE:NIFTY BANK", last_price=50000.0)))
-        with patch(_HTTP, side_effect=side) as m:
-            r = fetch_kite_quote("BANKNIFTY")
-        assert r["ltp"] == 50000.0
-        post = [c for c in m.call_args_list if c.args[1].endswith("/api/quotes")][0]
-        assert post.kwargs["json"] == {"instruments": ["NSE:NIFTY BANK"]}
 
 
 # ── fno_kite_live route ────────────────────────────────────────────────────────────
