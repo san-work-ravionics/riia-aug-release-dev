@@ -14,9 +14,9 @@ from rita.schemas.fno_trade_analysis import (
     ExcludedCounts, ExpirySummary, OrderRow, PositionRow, SnapshotInfo,
     TradeAnalysisLiveResponse, TradeKpis, TradeRow,
 )
-from rita.services import kite_middleware_client as kmc
+from rita.services import kite_market_data as kmc
 from rita.services.fno_trade_analysis_service import build_live_payload
-from rita.services.kite_middleware_client import ClientResult
+from rita.services.kite_market_data import ClientResult
 
 NOW = datetime(2026, 10, 5, 12, 0, 0)
 CE = "NIFTY26NOV24000CE"
@@ -48,7 +48,7 @@ def _build(orders=None, trades=None, positions=None, master=None, snapshot=None,
         trades=trades if isinstance(trades, ClientResult) else ok(trades or []),
         positions=positions if isinstance(positions, ClientResult) else ok(positions or {"net": []}),
         master=master if master is not None else ClientResult(MASTER),
-        snapshot=snapshot if snapshot is not None else ClientResult(None, "middleware_unreachable"),
+        snapshot=snapshot if snapshot is not None else ClientResult(None, "not_configured"),
         underlyings=["NIFTY", "BANKNIFTY"], expiry_months=[9, 10, 11], now=NOW, **kw)
 
 
@@ -120,7 +120,7 @@ def test_master_lot_size_none_row_still_listed_but_no_lots():
 
 
 # ── snapshot failure never affects payload ─────────────────────────────────────
-@pytest.mark.parametrize("snap", [ClientResult(None, "upstream_error"), ClientResult(None, "middleware_unreachable"),
+@pytest.mark.parametrize("snap", [ClientResult(None, "kite_error"), ClientResult(None, "not_configured"),
                                   ClientResult({"success": True, "days": None, "total_trades": None})])
 def test_snapshot_failure_does_not_change_payload(snap):
     trades = [_t(1, CE, "BUY", 65)]
@@ -188,60 +188,49 @@ def test_round_trips_floor_with_partial_lot():
     assert r.kpis.round_trips_today == 1
 
 
-# ── client: extra edges ────────────────────────────────────────────────────────
-_T = "rita.services.kite_middleware_client.httpx.request"
+# ── client: extra edges (F46 P4 — kite_market_data wraps KiteClient) ──────────
+_T = "rita.services.kite_market_data.KiteClient.from_settings"
 
 
-def _resp(status=200, body=None):
-    r = MagicMock()
-    r.status_code = status
-    r.json.return_value = body
-    return r
+def _kc(**overrides):
+    from rita.services.kite_client import KiteResult
+    c = MagicMock()
+    c.orders.return_value = overrides.get("orders", KiteResult(data=[]))
+    c.trades.return_value = overrides.get("trades", KiteResult(data=[]))
+    c.positions.return_value = overrides.get("positions", KiteResult(data={"net": []}))
+    c.instruments_nfo.return_value = overrides.get("instruments_nfo", KiteResult(data=[]))
+    return c
 
 
-@pytest.fixture
-def _clear():
-    kmc._reset_cache()
-    yield
-    kmc._reset_cache()
+def test_snapshot_status_always_not_configured():
+    """fetch_snapshot_status is a stub — middleware sidecar is retired."""
+    r = kmc.fetch_snapshot_status()
+    assert r.ok is False and r.reason == "not_configured" and r.body is None
 
 
-def test_live_helper_never_raises_on_unexpected_exception(_clear):
-    with patch(_T, side_effect=RuntimeError("weird")):
-        assert kmc.fetch_live_orders() == ClientResult(None, "middleware_unreachable")
-
-
-def test_timeout_is_unreachable(_clear):
-    with patch(_T, side_effect=httpx.ReadTimeout("slow")):
-        assert kmc.fetch_live_trades().reason == "middleware_unreachable"
-
-
-def test_snapshot_status_path(_clear):
-    with patch(_T, return_value=_resp(200, {"success": True, "days": []})) as m:
-        assert kmc.fetch_snapshot_status().body["success"]
-    assert m.call_args.args[1].endswith("/api/snapshot/status")
-
-
-def test_master_odd_rows_lot_size_none_and_failure_not_cached_as_success(_clear):
-    body = {"success": True, "instruments": [
+def test_master_odd_rows_lot_size_none():
+    from rita.services.kite_client import KiteResult
+    rows = [
         {"name": "NIFTY", "tradingsymbol": "A", "expiry": "2026-11-24", "strike": 1, "instrument_type": "CE", "lot_size": 0},
         {"name": "NIFTY", "tradingsymbol": "B", "expiry": "2026-11-24", "strike": 1, "instrument_type": "PE", "lot_size": True},
         {"name": "NIFTY", "tradingsymbol": "C", "expiry": "2026-11-24", "strike": 1, "instrument_type": "PE", "lot_size": "75"},
         {"name": "NIFTYNXT50", "tradingsymbol": "D", "expiry": "2026-11-24", "strike": 1, "instrument_type": "CE", "lot_size": 25},
         {"name": "NIFTY", "tradingsymbol": "", "expiry": "2026-11-24", "strike": 1, "instrument_type": "CE", "lot_size": 65},
         "junk",
-    ]}
-    with patch(_T, return_value=_resp(200, body)):
-        res = kmc.fetch_instrument_master_nfo()
+    ]
+    with patch(_T, return_value=_kc(instruments_nfo=KiteResult(data=rows))):
+        with patch("rita.services.kite_market_data.get_settings") as ms:
+            ms.return_value.trade_analysis.underlyings = ["NIFTY"]
+            res = kmc.fetch_instrument_master_nfo()
     assert set(res.body) == {"A", "B", "C"}  # D excluded: name equality; '' and junk skipped
     assert all(v["lot_size"] is None for v in res.body.values())  # never guessed
 
 
-def test_master_unreachable_then_backoff_no_extra_call(_clear):
-    with patch(_T, side_effect=httpx.ConnectError("x")) as m:
-        a = kmc.fetch_instrument_master_nfo()
-        b = kmc.fetch_instrument_master_nfo()
-    assert a.reason == b.reason == "middleware_unreachable" and m.call_count == 1
+def test_master_failure_propagates_reason():
+    from rita.services.kite_client import KiteResult
+    with patch(_T, return_value=_kc(instruments_nfo=KiteResult(reason="token_expired"))):
+        res = kmc.fetch_instrument_master_nfo()
+    assert res.ok is False and res.reason == "token_expired"
 
 
 # ── route extras ───────────────────────────────────────────────────────────────
@@ -264,7 +253,7 @@ def _kmc_mock(**over):
     m.fetch_live_orders.return_value = over.get("orders", ok([]))
     m.fetch_live_trades.return_value = over.get("trades", ok([]))
     m.fetch_live_positions.return_value = over.get("positions", ok({"net": []}))
-    m.fetch_snapshot_status.return_value = over.get("snap", ClientResult(None, "upstream_error"))
+    m.fetch_snapshot_status.return_value = over.get("snap", ClientResult(None, "not_configured"))
     m.fetch_instrument_master_nfo.return_value = over.get("master", ClientResult(MASTER))
     return m
 
@@ -285,9 +274,9 @@ def test_route_snapshot_leg_failure_keeps_available(client, _auth):
 
 
 def test_route_master_failure_unavailable_200(client, _auth):
-    with patch(_K, _kmc_mock(master=ClientResult(None, "upstream_error"))):
+    with patch(_K, _kmc_mock(master=ClientResult(None, "kite_error"))):
         r = client.get(_URL)
-    assert r.status_code == 200 and r.json()["available"] is False and r.json()["reason"] == "upstream_error"
+    assert r.status_code == 200 and r.json()["available"] is False and r.json()["reason"] == "kite_error"
 
 
 def test_route_requests_snapshot_true_from_middleware(client, _auth):

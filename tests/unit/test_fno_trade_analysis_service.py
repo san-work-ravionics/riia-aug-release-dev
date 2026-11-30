@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from rita.services.fno_trade_analysis_service import build_live_payload
-from rita.services.kite_middleware_client import ClientResult
+from rita.services.kite_market_data import ClientResult
 
 NOW = datetime(2026, 10, 5, 12, 0, 0)
 MASTER = {
@@ -28,7 +28,7 @@ def _t(i, sym, side, qty, **kw):
 
 def _build(orders=None, trades=None, positions=None, master=None, snapshot=None, **kw):
     ok = lambda d: ClientResult({"success": True, "data": d})  # noqa: E731
-    fail = ClientResult(None, "middleware_unreachable")
+    fail = ClientResult(None, "not_configured")
     return build_live_payload(
         orders=orders if isinstance(orders, ClientResult) else ok(orders or []),
         trades=trades if isinstance(trades, ClientResult) else ok(trades or []),
@@ -39,25 +39,25 @@ def _build(orders=None, trades=None, positions=None, master=None, snapshot=None,
 
 
 def test_all_legs_down_is_unavailable_fallback():
-    down = ClientResult(None, "middleware_unreachable")
+    down = ClientResult(None, "unreachable")
     r = _build(orders=down, trades=down, positions=down)
-    assert (r.available, r.source, r.reason) == (False, "fallback", "middleware_unreachable")
+    assert (r.available, r.source, r.reason) == (False, "fallback", "unreachable")
     assert r.kpis is None and r.orders == r.trades == r.positions == []
 
 
 def test_token_expired_wins_reason():
-    r = _build(orders=ClientResult(None, "middleware_unreachable"), trades=ClientResult(None, "token_expired"),
-               positions=ClientResult(None, "upstream_error"))
+    r = _build(orders=ClientResult(None, "unreachable"), trades=ClientResult(None, "token_expired"),
+               positions=ClientResult(None, "kite_error"))
     assert r.reason == "token_expired"
 
 
 def test_master_failure_no_hardcoded_fallback():
-    r = _build(master=ClientResult(None, "upstream_error"), trades=[_t(1, "NIFTY25NOV24000CE", "BUY", 65)])
-    assert r.available is False and r.reason == "upstream_error" and r.trades == []
+    r = _build(master=ClientResult(None, "kite_error"), trades=[_t(1, "NIFTY25NOV24000CE", "BUY", 65)])
+    assert r.available is False and r.reason == "kite_error" and r.trades == []
 
 
 def test_partial_failure_names_missing_leg():
-    r = _build(orders=ClientResult(None, "upstream_error"), trades=[_t(1, "NIFTY25NOV24000CE", "BUY", 65)])
+    r = _build(orders=ClientResult(None, "kite_error"), trades=[_t(1, "NIFTY25NOV24000CE", "BUY", 65)])
     assert r.available is True and "orders" in r.message and len(r.trades) == 1
 
 
@@ -136,7 +136,7 @@ def test_by_expiry_and_snapshot():
 
 
 def test_failed_legs_give_null_kpis():
-    down = ClientResult(None, "upstream_error")
+    down = ClientResult(None, "kite_error")
     t = [_t(1, "NIFTY25NOV24000CE", "BUY", 65)]
     r = _build(positions=down, trades=t)
     k = r.kpis

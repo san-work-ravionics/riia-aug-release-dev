@@ -1,8 +1,8 @@
 """Unit tests — F39 Phase 2 addendum: GET /api/v1/experience/fno/kite-live ROUTE.
 
 QA gap-fill (task-brief-20261003-1114, [QA] Test Results, Task 1): the
-Engineer's `test_kite_middleware_client.py` tests only the HTTP client
-function (`fetch_kite_quote`) — none of its 6 tests exercise the FastAPI
+Engineer's `test_kite_middleware_client.py` tests `kite_market_data.fetch_kite_quote`
+(mocked at KiteClient level) — none of its tests exercise the FastAPI
 route function in `api/experience/fno_kite_live.py`, which has its own
 mapping logic:
 
@@ -48,7 +48,7 @@ def _auth(client):
 # Edge cases #5/#6 at the ROUTE level — client returned None (either failure
 # mode funnels into this single None return; the route's own fallback-mapping
 # is what's under test here, not the client's dual-failure-mode catching,
-# which is already covered in test_kite_middleware_client.py).
+# which is already covered in test_kite_middleware_client.py (kite_market_data tests)).
 # ---------------------------------------------------------------------------
 
 def test_route_maps_none_to_available_false_fallback(client):

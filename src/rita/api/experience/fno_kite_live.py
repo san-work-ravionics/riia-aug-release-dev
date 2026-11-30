@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, Query
 from rita.auth import get_current_user
 from rita.models.user import UserModel
 from rita.schemas.kite_live import KiteLiveMargin, KiteLiveQuote, KiteLiveResponse
-from rita.services.kite_middleware_client import fetch_kite_quote
+from rita.services.kite_market_data import fetch_kite_quote
 
 router = APIRouter(prefix="/api/v1/experience/fno", tags=["experience:fno-kite-live"])
 

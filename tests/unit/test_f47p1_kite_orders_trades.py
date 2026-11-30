@@ -119,3 +119,19 @@ def test_not_configured_or_logged_out_makes_no_request(tmp_path):
     client, _ = _make_client(tmp_path / "x", rec, logged_in=False)
     assert client.orders().reason == kc.REASON_NOT_LOGGED_IN
     assert rec.requests == []
+
+
+# ── F46 P4: _PATH_HISTORICAL_RE validation ────────────────────────────────────
+
+def test_path_historical_re_matches_valid_path() -> None:
+    from rita.services.kite_client import _PATH_HISTORICAL_RE
+    assert _PATH_HISTORICAL_RE.match("/instruments/historical/256265/day")
+    assert _PATH_HISTORICAL_RE.match("/instruments/historical/738561/day")
+
+
+def test_path_historical_re_rejects_invalid_paths() -> None:
+    from rita.services.kite_client import _PATH_HISTORICAL_RE
+    assert not _PATH_HISTORICAL_RE.match("/instruments/historical/256265/week")
+    assert not _PATH_HISTORICAL_RE.match("/instruments/historical/abc/day")
+    assert not _PATH_HISTORICAL_RE.match("/portfolio/positions")
+    assert not _PATH_HISTORICAL_RE.match("/instruments/historical/256265/day/extra")

@@ -1,103 +1,142 @@
-"""F42 P1 — kite_middleware_client._request_ex reasons + fetch_* helpers (mocked httpx)."""
+"""F46 P4 — kite_market_data fetch_live_* and fetch_instrument_master_nfo (mocked KiteClient).
+
+Replaces the former kite_middleware_client._request_ex / _request tests
+(the middleware sidecar is retired; internal _request helpers no longer exist).
+"""
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import httpx
 import pytest
 
-from rita.services import kite_middleware_client as kmc
+from rita.services.kite_client import KiteResult
+from rita.services.kite_market_data import (
+    ClientResult,
+    fetch_instrument_master_nfo,
+    fetch_live_orders,
+    fetch_live_positions,
+    fetch_live_trades,
+)
 
-_T = "rita.services.kite_middleware_client.httpx.request"
-
-
-@pytest.fixture(autouse=True)
-def _clear() -> None:
-    kmc._reset_cache()
-
-
-def _resp(status=200, body=None, bad_json=False):
-    r = MagicMock()
-    r.status_code = status
-    if bad_json:
-        r.json.side_effect = ValueError("x")
-    else:
-        r.json.return_value = body
-    return r
+_KCF = "rita.services.kite_market_data.KiteClient.from_settings"
 
 
-def test_reason_unreachable():
-    with patch(_T, side_effect=httpx.ConnectError("refused")):
-        assert kmc._request_ex("GET", "http://x") == (None, "middleware_unreachable")
+def _client(**overrides):
+    c = MagicMock()
+    c.orders.return_value = overrides.get("orders", KiteResult())
+    c.trades.return_value = overrides.get("trades", KiteResult())
+    c.positions.return_value = overrides.get("positions", KiteResult())
+    c.instruments_nfo.return_value = overrides.get("instruments_nfo", KiteResult())
+    return c
 
 
-def test_reason_token_expired_401():
-    with patch(_T, return_value=_resp(401, {})):
-        assert kmc._request_ex("GET", "http://x") == (None, "token_expired")
+# ── ClientResult.ok behaviour ─────────────────────────────────────────────────
+
+def test_client_result_ok_no_reason() -> None:
+    assert ClientResult(body={}).ok is True
 
 
-def test_reason_token_expired_success_false():
-    with patch(_T, return_value=_resp(200, {"success": False, "error": "TokenException: bad access_token"})):
-        assert kmc._request_ex("GET", "http://x")[1] == "token_expired"
+def test_client_result_not_ok_with_reason() -> None:
+    assert ClientResult(body=None, reason="token_expired").ok is False
 
 
-def test_reason_upstream_and_bad_response():
-    with patch(_T, return_value=_resp(500, {})):
-        assert kmc._request_ex("GET", "http://x")[1] == "upstream_error"
-    with patch(_T, return_value=_resp(200, {"success": False, "error": "boom"})):
-        assert kmc._request_ex("GET", "http://x")[1] == "upstream_error"
-    with patch(_T, return_value=_resp(200, bad_json=True)):
-        assert kmc._request_ex("GET", "http://x")[1] == "bad_response"
-    with patch(_T, return_value=_resp(200, ["not-a-dict"])):
-        assert kmc._request_ex("GET", "http://x")[1] == "bad_response"
+# ── fetch_live_orders ──────────────────────────────────────────────────────────
+
+def test_fetch_live_orders_ok() -> None:
+    kc = _client(orders=KiteResult(data=[{"order_id": "1"}]))
+    with patch(_KCF, return_value=kc):
+        r = fetch_live_orders()
+    assert r.ok is True
+    assert r.body == {"success": True, "data": [{"order_id": "1"}]}
 
 
-def test_request_wrapper_still_returns_none_or_body():
-    with patch(_T, return_value=_resp(401, {})):
-        assert kmc._request("GET", "http://x") is None
-    with patch(_T, return_value=_resp(200, {"success": True, "k": 1})):
-        assert kmc._request("GET", "http://x") == {"success": True, "k": 1}
+def test_fetch_live_orders_token_expired() -> None:
+    kc = _client(orders=KiteResult(reason="token_expired"))
+    with patch(_KCF, return_value=kc):
+        r = fetch_live_orders()
+    assert r.ok is False
+    assert r.reason == "token_expired"
 
 
-def test_fetch_live_trades_passes_snapshot_flag():
-    with patch(_T, return_value=_resp(200, {"success": True, "data": []})) as m:
-        res = kmc.fetch_live_trades(snapshot=False)
-    assert res.body["success"] and res.reason is None
-    assert m.call_args.kwargs["params"] == {"snapshot": "false"}
-    assert m.call_args.args[1].endswith("/api/trades")
+# ── fetch_live_trades ─────────────────────────────────────────────────────────
+
+def test_fetch_live_trades_ok() -> None:
+    kc = _client(trades=KiteResult(data=[]))
+    with patch(_KCF, return_value=kc):
+        r = fetch_live_trades()
+    assert r.ok is True
 
 
-def test_fetch_live_down_returns_reason():
-    with patch(_T, side_effect=httpx.ConnectError("x")):
-        res = kmc.fetch_live_positions()
-    assert res.body is None and res.reason == "middleware_unreachable"
+def test_fetch_live_trades_accepts_snapshot_flag() -> None:
+    """snapshot param is accepted for call-site compatibility; has no effect."""
+    kc = _client(trades=KiteResult(data=[]))
+    with patch(_KCF, return_value=kc):
+        r = fetch_live_trades(snapshot=True)
+    assert r.ok is True
 
 
-_MASTER = {"success": True, "instruments": [
-    {"name": "NIFTY", "tradingsymbol": "NIFTY25NOV24000CE", "expiry": "2026-11-24", "strike": 24000,
-     "instrument_type": "CE", "lot_size": 65},
-    {"name": "NIFTY", "tradingsymbol": "NIFTY25NOVFUT", "expiry": "2026-11-24", "strike": 0,
-     "instrument_type": "FUT", "lot_size": 65},
-    {"name": "RELIANCE", "tradingsymbol": "RELIANCE25NOV1500CE", "expiry": "2026-11-24", "strike": 1500,
-     "instrument_type": "CE", "lot_size": 500},
-    {"name": "BANKNIFTY", "tradingsymbol": "BAD", "expiry": "garbage", "strike": 1, "instrument_type": "PE"},
-]}
+def test_fetch_live_trades_not_logged_in() -> None:
+    kc = _client(trades=KiteResult(reason="not_logged_in"))
+    with patch(_KCF, return_value=kc):
+        r = fetch_live_trades()
+    assert r.body is None and r.reason == "not_logged_in"
 
 
-def test_master_keeps_only_configured_option_rows_and_caches():
-    with patch(_T, return_value=_resp(200, _MASTER)) as m:
-        r1 = kmc.fetch_instrument_master_nfo()
-        r2 = kmc.fetch_instrument_master_nfo()
-    assert list(r1.body) == ["NIFTY25NOV24000CE"]
-    assert r1.body["NIFTY25NOV24000CE"]["lot_size"] == 65
-    assert r2.body is r1.body
-    assert m.call_count == 1
-    assert m.call_args.kwargs["timeout"] == 15.0
+# ── fetch_live_positions ──────────────────────────────────────────────────────
+
+def test_fetch_live_positions_ok() -> None:
+    kc = _client(positions=KiteResult(data={"net": []}))
+    with patch(_KCF, return_value=kc):
+        r = fetch_live_positions()
+    assert r.ok is True
 
 
-def test_master_failure_backoff_returns_same_reason():
-    with patch(_T, return_value=_resp(401, {})) as m:
-        a = kmc.fetch_instrument_master_nfo()
-        b = kmc.fetch_instrument_master_nfo()
-    assert a.reason == b.reason == "token_expired" and a.body is None
-    assert m.call_count == 1
+def test_fetch_live_positions_unreachable() -> None:
+    kc = _client(positions=KiteResult(reason="unreachable"))
+    with patch(_KCF, return_value=kc):
+        r = fetch_live_positions()
+    assert r.body is None and r.reason == "unreachable"
+
+
+# ── fetch_instrument_master_nfo ───────────────────────────────────────────────
+
+_MASTER_ROWS = [
+    {"name": "NIFTY", "tradingsymbol": "NIFTY25NOV24000CE", "expiry": "2026-11-24",
+     "strike": 24000, "instrument_type": "CE", "lot_size": 65},
+    {"name": "NIFTY", "tradingsymbol": "NIFTY25NOVFUT", "expiry": "2026-11-24",
+     "strike": 0, "instrument_type": "FUT", "lot_size": 65},
+    {"name": "RELIANCE", "tradingsymbol": "RELIANCE25NOV1500CE", "expiry": "2026-11-24",
+     "strike": 1500, "instrument_type": "CE", "lot_size": 500},
+    {"name": "BANKNIFTY", "tradingsymbol": "BAD", "expiry": "garbage",
+     "strike": 1, "instrument_type": "PE"},
+]
+
+
+def test_master_filters_by_underlyings_and_keeps_ce_pe_only() -> None:
+    kc = _client(instruments_nfo=KiteResult(data=_MASTER_ROWS))
+    with patch(_KCF, return_value=kc):
+        with patch("rita.services.kite_market_data.get_settings") as ms:
+            ms.return_value.trade_analysis.underlyings = ["NIFTY"]
+            r = fetch_instrument_master_nfo()
+    assert r.ok is True
+    assert list(r.body) == ["NIFTY25NOV24000CE"]
+    assert r.body["NIFTY25NOV24000CE"]["lot_size"] == 65
+
+
+def test_master_excludes_bad_expiry_rows() -> None:
+    kc = _client(instruments_nfo=KiteResult(data=_MASTER_ROWS))
+    with patch(_KCF, return_value=kc):
+        with patch("rita.services.kite_market_data.get_settings") as ms:
+            ms.return_value.trade_analysis.underlyings = ["BANKNIFTY"]
+            r = fetch_instrument_master_nfo()
+    # BANKNIFTY row has garbage expiry → skipped → empty body
+    assert r.ok is True
+    assert r.body == {}
+
+
+def test_master_failure_propagates_reason() -> None:
+    kc = _client(instruments_nfo=KiteResult(reason="token_expired"))
+    with patch(_KCF, return_value=kc):
+        r = fetch_instrument_master_nfo()
+    assert r.ok is False
+    assert r.reason == "token_expired"

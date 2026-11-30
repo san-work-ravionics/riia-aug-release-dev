@@ -1390,14 +1390,14 @@ def api_user(client, db_session):
 def test_http_sample_payloads_carry_the_additive_fields_and_lots_follow_the_master(client, api_user, db_session, monkeypatch):
     import csv
     from rita.api.experience import fno_trade_analytics as router_mod
-    from rita.services.kite_middleware_client import ClientResult
+    from rita.services.kite_market_data import ClientResult
     from tests.unit.f42_p5_helpers import NAMES, SAMPLE_DIR, load_files, seed_spot
 
     seed_spot(db_session)
     load_files(db_session, api_user.id)
     base = "/api/v1/experience/fno/trade-analysis/analytics/"
     # lots unavailable: additive lot fields are null, everything else present
-    monkeypatch.setattr(router_mod.kmc, "fetch_instrument_master_nfo", lambda: ClientResult(None, "middleware_unreachable"))
+    monkeypatch.setattr(router_mod.kmc, "fetch_instrument_master_nfo", lambda: ClientResult(None, "unreachable"))
     down = client.get(base + "buildup?include_expiry_estimate=true").json()
     assert down["lots"]["lots_available"] is False and down["averaging"]["adverse_add_lots"] is None
     assert all(c["peak_lots"] is None and all(s["lots_after"] is None for s in c["steps"]) for c in down["chains"])

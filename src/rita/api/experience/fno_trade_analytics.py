@@ -26,7 +26,7 @@ from rita.schemas.fno_trade_analytics import (
     BuildupResponse, FoundationResponse, MarginTrapResponse, MarketTurnResponse,
     OvertradingResponse, SpotVsPnlResponse, SuggestionsResponse,
 )
-from rita.services import kite_middleware_client as kmc
+from rita.services import kite_market_data as kmc
 from rita.services.fno_trade_analytics_service import AnalyticsParams, FnoTradeAnalyticsService
 
 log = structlog.get_logger(__name__)

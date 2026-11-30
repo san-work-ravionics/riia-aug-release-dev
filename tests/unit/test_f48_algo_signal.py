@@ -20,8 +20,8 @@ AlgoRepository is imported inside the handler at call time:
 Correct patch path: rita.repositories.algo_repository.AlgoRepository
 
 fetch_kite_quote is imported inside the handler:
-    from rita.services.kite_middleware_client import fetch_kite_quote
-Correct patch path: rita.services.kite_middleware_client.fetch_kite_quote
+    from rita.services.kite_market_data import fetch_kite_quote
+Correct patch path: rita.services.kite_market_data.fetch_kite_quote
 
 ModelArtifactRepository is imported inside the handler:
     from rita.repositories.model_artifact import ModelArtifactRepository
@@ -85,7 +85,7 @@ def _asta_df(setup_key: str = "geo_pan", signal: str = "BUY") -> pd.DataFrame:
 # ── patch targets ─────────────────────────────────────────────────────────────
 
 _ALGO_REPO = "rita.repositories.algo_repository.AlgoRepository"
-_KITE = "rita.services.kite_middleware_client.fetch_kite_quote"
+_KITE = "rita.services.kite_market_data.fetch_kite_quote"
 _MODEL_ARTIFACT_REPO = "rita.repositories.model_artifact.ModelArtifactRepository"
 
 

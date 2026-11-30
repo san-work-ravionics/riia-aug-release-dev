@@ -1,4 +1,4 @@
-"""Static checks — F46 Phase 1: FnO wiring, DOM IDs, locale keys, F39 client unchanged, ignore rules.
+"""Static checks — F46: FnO wiring, DOM IDs, locale keys, F46 P4 migration checks, ignore rules.
 
 Reads source files as text only; git checks are skipped when git is unavailable.
 The real secret files are never opened — ``git check-ignore --no-index`` checks names only.
@@ -99,11 +99,26 @@ def _git(*args: str) -> subprocess.CompletedProcess:
         pytest.skip(f"git not runnable: {exc}")
 
 
-def test_middleware_client_unchanged_vs_master():
-    if _git("rev-parse", "--verify", "--quiet", "master").returncode != 0:
-        pytest.skip("master ref not available")
-    res = _git("diff", "master", "--quiet", "--", "src/rita/services/kite_middleware_client.py")
-    assert res.returncode == 0, "kite_middleware_client.py differs from master (F39/F42 must stay unchanged)"
+def test_kite_middleware_client_removed_from_tree():
+    """F46 P4: kite_middleware_client.py must have been git-removed (not present in working tree)."""
+    path = ROOT / "src" / "rita" / "services" / "kite_middleware_client.py"
+    assert not path.exists(), "kite_middleware_client.py still present — run git rm"
+
+
+def test_callers_import_kite_market_data():
+    """F46 P4: all former kite_middleware_client callers must import kite_market_data."""
+    callers = [
+        "src/rita/api/experience/fno_kite_live.py",
+        "src/rita/api/experience/rita.py",
+        "src/rita/api/experience/portfolio_hedge.py",
+        "src/rita/api/experience/fno_trade_analysis.py",
+        "src/rita/api/experience/fno_trade_analytics.py",
+        "src/rita/services/fno_trade_analysis_service.py",
+    ]
+    for rel in callers:
+        src = _read(rel)
+        assert "kite_middleware_client" not in src, f"{rel} still imports kite_middleware_client"
+        assert "kite_market_data" in src, f"{rel} does not import kite_market_data"
 
 
 @pytest.mark.parametrize("name", ["zerodha-api-key.env", "zerodha-access-token.json", "zerodha-access-token.json.tmp"])

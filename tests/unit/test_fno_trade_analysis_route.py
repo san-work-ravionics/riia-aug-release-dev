@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from rita.schemas.fno_trade_analysis import TradeAnalysisLiveResponse
-from rita.services.kite_middleware_client import ClientResult
+from rita.services.kite_market_data import ClientResult
 
 _K = "rita.api.experience.fno_trade_analysis.kmc"
 _URL = "/api/v1/experience/fno/trade-analysis/live"
@@ -50,7 +50,7 @@ def test_route_ok_payload_has_every_schema_field(client):
 
 
 def test_route_always_200_when_middleware_down(client):
-    down = ClientResult(None, "middleware_unreachable")
+    down = ClientResult(None, "unreachable")
     with patch(_K, _patched(orders=down, trades=down, positions=down, master=down)):
         r = client.get(_URL)
     assert r.status_code == 200
