@@ -102,8 +102,9 @@ function _outcomeText(g) {
 
 function _renderPanel(data) {
   const params = manGetAdviceParams();
+  const displayMonth = params ? `${params.month}-${params.ym.slice(2, 4)}` : null;
   const title = params
-    ? `Behaviour: ${params.und} ${params.month} · ${params.group_id}`
+    ? `Behaviour: ${params.und} ${displayMonth} · ${params.group_id}`
     : 'Behaviour Analysis';
 
   const patterns = [
@@ -151,7 +152,7 @@ export async function loadManoeuvreAdvice() {
     </div>`;
 
   try {
-    const qs = `?und=${encodeURIComponent(params.und)}&month=${encodeURIComponent(params.month)}&group_id=${encodeURIComponent(params.group_id)}`;
+    const qs = `?und=${encodeURIComponent(params.und)}&month=${encodeURIComponent(params.month)}&ym=${encodeURIComponent(params.ym)}&group=${encodeURIComponent(params.group_id)}`;
     const data = await api('/api/v1/experience/fno/manoeuvre/behaviour' + qs);
     if (reqId !== _adviceSeq) return;
     panel.innerHTML = _renderPanel(data);

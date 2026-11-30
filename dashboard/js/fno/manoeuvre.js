@@ -182,8 +182,8 @@ export function manGetAdviceParams() {
   const idx = MONTH_NAMES.indexOf(manSelectedMonth);
   const now = new Date();
   const yr = idx < now.getMonth() ? now.getFullYear() + 1 : now.getFullYear();
-  const monthFmt = manSelectedMonth + '-' + String(yr).slice(-2);
-  return { und: manSelectedUnd, month: monthFmt, group_id: manActiveTab };
+  const ym = `${yr}-${String(idx + 1).padStart(2, '0')}`;
+  return { und: manSelectedUnd, month: manSelectedMonth, ym, group_id: manActiveTab };
 }
 
 // ── Section 1: Month Tiles ────────────────────────────────────────────────────
