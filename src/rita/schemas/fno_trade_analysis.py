@@ -136,7 +136,13 @@ class TradeAnalysisLiveResponse(BaseModel):
     available: bool
     source: Literal["kite", "fallback"]
     reason: Optional[
-        Literal["middleware_unreachable", "token_expired", "upstream_error", "bad_response"]
+        Literal[
+            # Legacy middleware codes (kept for backwards compat)
+            "middleware_unreachable", "upstream_error", "bad_response",
+            # kite_market_data / KiteClient codes (F46 P4 migration)
+            "token_expired", "not_logged_in", "not_configured",
+            "kite_error", "unreachable",
+        ]
     ] = None
     message: Optional[str] = None
     fetched_at: Optional[str] = None

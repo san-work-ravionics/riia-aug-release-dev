@@ -1290,7 +1290,9 @@ def test_spot_vs_pnl_p4_code_and_markup_unchanged():
 
 
 def test_p5_sample_banner_and_empty_state_handlers_untouched():
-    for rel in ("dashboard/js/fno/trade-analysis.js", "dashboard/js/fno/api.js"):
+    # api.js is intentionally excluded: F46 P4 legitimately removed the
+    # kiteBase/kiteFetch block from api.js; this guard only protects P6 changes.
+    for rel in ("dashboard/js/fno/trade-analysis.js",):
         d = subprocess.run(["git", "-C", str(ROOT), "diff", "--quiet", BASE_REV, "HEAD", "--", rel]).returncode
         if d == 128:      # git error (e.g. BASE_REV absent in a CI clone) is not a diff
             pytest.skip("pre-P6 baseline unavailable")

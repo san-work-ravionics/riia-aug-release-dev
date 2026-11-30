@@ -147,3 +147,18 @@ def _man_event_capture_isolated(tmp_path_factory):
         man_event_capture.set_client_factory(None)
         man_event_capture.reset_bundle_cache()
         engine.dispose()
+
+
+@pytest.fixture(scope="function")
+def api_user():
+    """Generic authenticated user mock for endpoint tests.
+
+    Returns a MagicMock user with a stable ``id``.  Tests that need this
+    fixture manage their own ``get_current_user`` override and clean it up
+    in a try/finally block; this fixture only provides the user object.
+    """
+    from unittest.mock import MagicMock
+
+    u = MagicMock()
+    u.id = "u-test"
+    return u

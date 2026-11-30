@@ -1,11 +1,11 @@
 """F46 Phase 4 — schema for the experiment-fetch-data workflow endpoint."""
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ExperimentFetchRequest(BaseModel):
-    days: int = 2000
+    days: int = Field(default=2000, ge=1, le=2000)
 
 
 class ExperimentFetchResponse(BaseModel):

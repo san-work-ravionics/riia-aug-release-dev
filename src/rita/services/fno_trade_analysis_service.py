@@ -1,6 +1,6 @@
 """F42 Trade Analysis — pure aggregation of today's Kite orders/trades/positions.
 
-No I/O: the route fetches via `kite_middleware_client` and hands the results here.
+No I/O: the route fetches via `kite_market_data` and hands the results here.
 Lot size comes ONLY from the Kite NFO instrument master (joined on tradingsymbol); this
 deliberately supersedes the static NIFTY 75 / BANKNIFTY 30 values in project.md §2 for
 this feature. Nothing is guessed: rows missing from the master are counted as unresolved.

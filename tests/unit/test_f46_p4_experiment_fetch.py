@@ -14,7 +14,7 @@ from rita.services.kite_client import KiteResult
 
 _ENDPOINT = "/api/v1/workflow/fno/experiment-fetch-data"
 _KCF = "rita.api.v1.workflow.fno_experiment_fetch.KiteClient.from_settings"
-_SETTINGS = "rita.api.v1.workflow.fno_experiment_fetch.settings"
+_SETTINGS = "rita.api.v1.workflow.fno_experiment_fetch.get_settings"
 
 
 def _client(candles=None, reason=None):
@@ -46,7 +46,7 @@ def test_kite_not_logged_in_returns_503(client, api_user):
     try:
         with patch(_KCF, return_value=_client(reason="not_logged_in")):
             with patch(_SETTINGS) as ms:
-                ms.data.input_dir = "/tmp/testdata"
+                ms.return_value.data.input_dir = "/tmp/testdata"
                 r = client.post(_ENDPOINT, json={})
     finally:
         app.dependency_overrides.pop(get_current_user, None)
@@ -64,7 +64,7 @@ def test_happy_path_writes_csv_and_returns_rows(client, api_user, tmp_path):
     try:
         with patch(_KCF, return_value=_client(candles=candles)):
             with patch(_SETTINGS) as ms:
-                ms.data.input_dir = str(tmp_path)
+                ms.return_value.data.input_dir = str(tmp_path)
                 r = client.post(_ENDPOINT, json={})
     finally:
         app.dependency_overrides.pop(get_current_user, None)
@@ -85,7 +85,7 @@ def test_no_body_uses_default_days(client, api_user, tmp_path):
     try:
         with patch(_KCF, return_value=_client(candles=[_candle()])) as kc_mock:
             with patch(_SETTINGS) as ms:
-                ms.data.input_dir = str(tmp_path)
+                ms.return_value.data.input_dir = str(tmp_path)
                 r = client.post(_ENDPOINT)  # no body
     finally:
         app.dependency_overrides.pop(get_current_user, None)
@@ -105,7 +105,7 @@ def test_explicit_days_narrows_window(client, api_user, tmp_path):
     try:
         with patch(_KCF, return_value=_client(candles=[_candle()])) as kc_mock:
             with patch(_SETTINGS) as ms:
-                ms.data.input_dir = str(tmp_path)
+                ms.return_value.data.input_dir = str(tmp_path)
                 r = client.post(_ENDPOINT, json={"days": 100})
     finally:
         app.dependency_overrides.pop(get_current_user, None)
