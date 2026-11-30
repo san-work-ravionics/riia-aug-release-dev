@@ -1027,7 +1027,11 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
     </div>
 
     <!-- P&L history: active group + month total (filled by manoeuvre.js renderHistoryCharts) -->
-    <div id="man-hist-container" class="man-hist-row"></div>
+    <!-- F47 P3: 60/40 flex split — chart (60%) + behaviour advice panel (40%) -->
+    <div id="man-hist-container" class="man-hist-row" style="display:flex;gap:12px;align-items:flex-start;">
+      <div id="man-hist-chart-wrap" style="flex:0 0 60%;min-width:0;"></div>
+      <div id="man-advice-panel" style="flex:0 0 40%;min-width:0;"><div class="man-spark-panel"><div class="man-spark-title">Behaviour Analysis</div><div style="font-family:var(--fm);font-size:11px;color:var(--t3);padding:8px 0;">Select a tile to see analysis.</div></div></div>
+    </div>
 
     <!-- Section 2: Groups -->
     <div class="card" style="margin-bottom:8px;">

@@ -176,6 +176,16 @@ function manPayoff(lot, price) {
   return sign * lot.lotSz * (intrinsic - lot.avg);
 }
 
+// ── Advice panel params (consumed by manoeuvre-advice.js) ────────────────────
+export function manGetAdviceParams() {
+  if (!manSelectedMonth) return null;
+  const idx = MONTH_NAMES.indexOf(manSelectedMonth);
+  const now = new Date();
+  const yr = idx < now.getMonth() ? now.getFullYear() + 1 : now.getFullYear();
+  const monthFmt = manSelectedMonth + '-' + String(yr).slice(-2);
+  return { und: manSelectedUnd, month: monthFmt, group_id: manActiveTab };
+}
+
 // ── Section 1: Month Tiles ────────────────────────────────────────────────────
 export function renderMonthTiles() {
   const months = manActiveMonths();
@@ -264,6 +274,7 @@ function renderActiveGroupCard() {
   const eff = manGroupEffective(g.id);
   el.innerHTML = renderGroupCard(g.id, eff);
   renderHistoryCharts(g.id);
+  window.loadManoeuvreAdvice?.();
 }
 
 // ── Group / month totals ──────────────────────────────────────────────────────
@@ -581,7 +592,7 @@ function renderMonthExpiryPanel() {
 // The x-axis is every recorded day of the tile or the portfolio; a missing value leaves a gap.
 function renderHistoryCharts(gid) {
   const id   = 'man-hist-chart';
-  const host = document.getElementById('man-hist-container');
+  const host = document.getElementById('man-hist-chart-wrap');
   if (!host) return;
   destroyChart(id);
   host.innerHTML = `
