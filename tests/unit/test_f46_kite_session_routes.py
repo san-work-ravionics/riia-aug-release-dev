@@ -97,13 +97,18 @@ def env(tmp_path, client, monkeypatch):
     monkeypatch.setattr(limiter, "enabled", False)
     e = Env(tmp_path)
     app.dependency_overrides[session_mod._get_service] = e.service
-    # F52 P2: fno_kite_status now uses KiteGatewayClient._get_client; bridge via mock
-    # so all IST-expiry and status tests keep running against the same KiteSessionService logic
-    gw = MagicMock()
-    gw.auth_status.side_effect = lambda: e.service().status()
-    app.dependency_overrides[status_mod._get_client] = lambda: gw
+    # F52 P3: kite_session login route now uses _get_client (KiteGatewayClient);
+    # bridge via mock so login tests keep running against the same KiteSessionService
+    login_gw = MagicMock()
+    login_gw.start_login.side_effect = lambda: e.service().start_login()
+    app.dependency_overrides[session_mod._get_client] = lambda: login_gw
+    # F52 P2: fno_kite_status now uses KiteGatewayClient._get_client; same bridge
+    status_gw = MagicMock()
+    status_gw.auth_status.side_effect = lambda: e.service().status()
+    app.dependency_overrides[status_mod._get_client] = lambda: status_gw
     yield e
     app.dependency_overrides.pop(session_mod._get_service, None)
+    app.dependency_overrides.pop(session_mod._get_client, None)
     app.dependency_overrides.pop(status_mod._get_client, None)
     kc.reset_process_state()
 

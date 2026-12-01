@@ -31,6 +31,7 @@ from rita.config import get_settings
 from rita.limiter import limiter
 from rita.models.user import UserModel
 from rita.schemas.kite_session import KiteLoginStartResponse
+from rita.services.kite_gateway_client import KiteGatewayClient
 from rita.services.kite_session_service import (
     KiteSessionService,
 )
@@ -45,13 +46,20 @@ def _get_service() -> KiteSessionService:
     return KiteSessionService.from_settings()
 
 
+def _get_client() -> KiteGatewayClient:
+    return KiteGatewayClient.from_settings()
+
+
 @router.post("/login", response_model=KiteLoginStartResponse)
 def kite_login_start(
     current_user: UserModel = Depends(get_current_user),
-    service: KiteSessionService = Depends(_get_service),
+    client: KiteGatewayClient = Depends(_get_client),
 ) -> KiteLoginStartResponse:
-    """Always 200: ``available:false, reason:"not_configured"`` or a ``login_url``."""
-    return service.start_login()
+    """Always 200: ``available:false, reason:"not_configured"`` or a ``login_url``.
+    F52 P3: delegates to gateway so the OAuth nonce lives in the gateway's store,
+    matching the callback which now arrives at /kite/auth/callback (gateway).
+    """
+    return client.start_login()
 
 
 @callback_router.get("/callback", include_in_schema=False)
