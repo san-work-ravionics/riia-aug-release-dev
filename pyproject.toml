@@ -51,7 +51,8 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["src", "."]
+include = ["rita*", "kite_gateway*"]
 
 [tool.pytest.ini_options]
 addopts = "--output=playwright-artifacts"
