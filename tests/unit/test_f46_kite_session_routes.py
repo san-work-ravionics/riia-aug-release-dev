@@ -88,6 +88,8 @@ class Env:
 
 @pytest.fixture
 def env(tmp_path, client, monkeypatch):
+    from unittest.mock import MagicMock
+
     from rita.limiter import limiter
     from rita.main import app
 
@@ -95,10 +97,14 @@ def env(tmp_path, client, monkeypatch):
     monkeypatch.setattr(limiter, "enabled", False)
     e = Env(tmp_path)
     app.dependency_overrides[session_mod._get_service] = e.service
-    app.dependency_overrides[status_mod._get_service] = e.service
+    # F52 P2: fno_kite_status now uses KiteGatewayClient._get_client; bridge via mock
+    # so all IST-expiry and status tests keep running against the same KiteSessionService logic
+    gw = MagicMock()
+    gw.auth_status.side_effect = lambda: e.service().status()
+    app.dependency_overrides[status_mod._get_client] = lambda: gw
     yield e
     app.dependency_overrides.pop(session_mod._get_service, None)
-    app.dependency_overrides.pop(status_mod._get_service, None)
+    app.dependency_overrides.pop(status_mod._get_client, None)
     kc.reset_process_state()
 
 
