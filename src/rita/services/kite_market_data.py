@@ -22,9 +22,9 @@ import structlog
 
 from rita.config import get_settings
 from rita.services.kite_client import (
-    KiteClient,
     REASON_KITE_ERROR,
 )
+from rita.services.kite_gateway_client import KiteGatewayClient
 
 log = structlog.get_logger()
 
@@ -94,7 +94,7 @@ def fetch_kite_quote(
     compatibility but unused — no per-order margin endpoint exists.
     """
     try:
-        client = KiteClient.from_settings()
+        client = KiteGatewayClient.from_settings()
         cfg = get_settings().integrations
         sym = cfg.kite_index_quote_symbols.get(instrument_id, f"NSE:{instrument_id}")
 
@@ -149,7 +149,7 @@ def fetch_put_premium(
     Never raises.
     """
     try:
-        client = KiteClient.from_settings()
+        client = KiteGatewayClient.from_settings()
         cfg = get_settings().integrations
         today = today or date.today()
         name = _NFO_NAME_ALIAS.get(instrument_id, instrument_id)
@@ -307,28 +307,28 @@ def put_premium_from_csv(
 
 
 def fetch_live_orders() -> ClientResult:
-    """Today's Kite orders via the direct Kite client (current trading day only)."""
-    result = KiteClient.from_settings().orders()
+    """Today's Kite orders via the gateway client (current trading day only)."""
+    result = KiteGatewayClient.from_settings().orders()
     if result.ok:
         return ClientResult(body={"success": True, "data": result.data})
     return ClientResult(body=None, reason=result.reason)
 
 
 def fetch_live_trades(snapshot: bool = False) -> ClientResult:
-    """Today's Kite trades via the direct Kite client.
+    """Today's Kite trades via the gateway client.
 
     The ``snapshot`` parameter is accepted for call-site compatibility; the middleware
     snapshot side-channel no longer exists so it has no effect.
     """
-    result = KiteClient.from_settings().trades()
+    result = KiteGatewayClient.from_settings().trades()
     if result.ok:
         return ClientResult(body={"success": True, "data": result.data})
     return ClientResult(body=None, reason=result.reason)
 
 
 def fetch_live_positions() -> ClientResult:
-    """Today's Kite positions via the direct Kite client."""
-    result = KiteClient.from_settings().positions()
+    """Today's Kite positions via the gateway client."""
+    result = KiteGatewayClient.from_settings().positions()
     if result.ok:
         return ClientResult(body={"success": True, "data": result.data})
     return ClientResult(body=None, reason=result.reason)
@@ -338,9 +338,9 @@ def fetch_instrument_master_nfo() -> ClientResult:
     """NFO option master for the configured underlyings (CE+PE), keyed by tradingsymbol.
 
     ``body`` = ``{tradingsymbol: {name, expiry(date), strike, instrument_type, lot_size}}``.
-    Cached by ``KiteClient`` per IST date.
+    Fetched via the gateway client.
     """
-    result = KiteClient.from_settings().instruments_nfo()
+    result = KiteGatewayClient.from_settings().instruments_nfo()
     if not result.ok or not isinstance(result.data, list):
         return ClientResult(body=None, reason=result.reason or REASON_KITE_ERROR)
     names = set(get_settings().trade_analysis.underlyings)

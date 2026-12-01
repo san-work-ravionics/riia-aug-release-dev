@@ -20,7 +20,7 @@ from rita.auth import get_current_user
 from rita.config import get_settings
 from rita.models.user import UserModel
 from rita.schemas.fno_experiment_fetch import ExperimentFetchRequest, ExperimentFetchResponse
-from rita.services.kite_client import KiteClient
+from rita.services.kite_gateway_client import KiteGatewayClient
 
 log = structlog.get_logger()
 
@@ -48,7 +48,7 @@ def post_experiment_fetch_data(
     to_date = date.today()
     from_date = to_date - timedelta(days=days * 2)
 
-    client = KiteClient.from_settings()
+    client = KiteGatewayClient.from_settings()
     result = client.historical_day_candles(NIFTY50_INSTRUMENT_TOKEN, from_date, to_date)
     if not result.ok:
         log.warning("experiment_fetch.kite_error", reason=result.reason)

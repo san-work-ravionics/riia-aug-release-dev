@@ -28,15 +28,15 @@ from rita.services.fno_manoeuvre_live_service import (
     REASON_KITE_ERROR,
     build_manoeuvre_live_payload,
 )
-from rita.services.kite_client import KiteClient
+from rita.services.kite_gateway_client import KiteGatewayClient
 
 log = structlog.get_logger()
 
 router = APIRouter(prefix="/api/v1/experience/fno", tags=["experience:fno-manoeuvre-live"])
 
 
-def _get_client() -> KiteClient:
-    return KiteClient.from_settings()
+def _get_client() -> KiteGatewayClient:
+    return KiteGatewayClient.from_settings()
 
 
 def _config_lot_size(underlying: str) -> int | None:
@@ -50,7 +50,7 @@ def get_manoeuvre_live(
     underlying: str = Query(..., pattern=r"^[A-Z]{1,20}$"),
     expiry_month: int = Query(..., ge=1, le=12),
     current_user: UserModel = Depends(get_current_user),
-    client: KiteClient = Depends(_get_client),
+    client: KiteGatewayClient = Depends(_get_client),
 ) -> ManoeuvreLiveResponse:
     now = datetime.now(IST)
     index_symbol = get_settings().integrations.kite_index_quote_symbols.get(underlying)
@@ -78,7 +78,7 @@ def get_manoeuvre_live(
 def get_manoeuvre_live_all(
     months: str = Query(..., pattern=r"^(1[0-2]|[1-9])(,(1[0-2]|[1-9])){0,11}$"),
     current_user: UserModel = Depends(get_current_user),
-    client: KiteClient = Depends(_get_client),
+    client: KiteGatewayClient = Depends(_get_client),
 ) -> ManoeuvreLiveAllResponse:
     """Every Manoeuvre tile in one Kite read: positions → NFO master → one quote for all index
     symbols, then the pure builder per supported underlying × month. Always 200."""

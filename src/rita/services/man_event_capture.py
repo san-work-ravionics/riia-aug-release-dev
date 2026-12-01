@@ -78,8 +78,8 @@ def _new_session() -> Session:
 def _new_client() -> Any:
     if _client_factory is not None:
         return _client_factory()
-    from rita.services.kite_client import KiteClient
-    return KiteClient.from_settings()
+    from rita.services.kite_gateway_client import KiteGatewayClient
+    return KiteGatewayClient.from_settings()
 
 
 def fetch_kite_bundle(client: Any, now: datetime) -> KiteBundle:

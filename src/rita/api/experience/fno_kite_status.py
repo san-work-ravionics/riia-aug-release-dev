@@ -13,18 +13,18 @@ from fastapi import APIRouter, Depends
 from rita.auth import get_current_user
 from rita.models.user import UserModel
 from rita.schemas.kite_session import KiteStatusResponse
-from rita.services.kite_session_service import KiteSessionService
+from rita.services.kite_gateway_client import KiteGatewayClient
 
 router = APIRouter(prefix="/api/v1/experience/fno", tags=["experience:fno-kite-status"])
 
 
-def _get_service() -> KiteSessionService:
-    return KiteSessionService.from_settings()
+def _get_client() -> KiteGatewayClient:
+    return KiteGatewayClient.from_settings()
 
 
 @router.get("/kite-status", response_model=KiteStatusResponse)
 def get_kite_status(
     current_user: UserModel = Depends(get_current_user),
-    service: KiteSessionService = Depends(_get_service),
+    client: KiteGatewayClient = Depends(_get_client),
 ) -> KiteStatusResponse:
-    return service.status()
+    return client.auth_status()

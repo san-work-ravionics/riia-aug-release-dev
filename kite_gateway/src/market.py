@@ -1,4 +1,5 @@
-"""F52 — Gateway market data router: positions, quote, orders, trades, instruments/nfo.
+"""F52 — Gateway market data router: positions, quote, orders, trades, instruments/nfo,
+historical/day.
 
 All endpoints require the X-Kite-Gateway-Key header (via _require_gateway_key from auth.py).
 KiteClient is created per request via KiteClient.from_settings() — no state held here.
@@ -6,6 +7,8 @@ KiteClient is created per request via KiteClient.from_settings() — no state he
 Responses follow the two-field pattern: {"<data_key>": [...], "error": str|null}
 """
 from __future__ import annotations
+
+from datetime import date
 
 import structlog
 from fastapi import APIRouter, Depends, Query
@@ -94,5 +97,32 @@ def gateway_instruments_nfo(
     result = client.instruments_nfo()
     return JSONResponse(
         content={"instruments": result.data, "error": result.message if not result.ok else None},
+        headers=_NO_STORE,
+    )
+
+
+@market_router.get("/historical/day")
+def gateway_historical_day(
+    instrument_token: int = Query(description="Kite instrument token (integer)"),
+    from_date: date = Query(description="Start date inclusive, YYYY-MM-DD"),
+    to_date: date = Query(description="End date inclusive, YYYY-MM-DD"),
+    _key: None = Depends(_require_gateway_key),
+    client: KiteClient = Depends(_client),
+) -> JSONResponse:
+    """GET /historical/day — daily OHLCV candles for the given instrument token.
+
+    Response: ``{"candles": [...], "error": null}`` on success; ``{"candles": [], "error": "..."}``
+    on failure.  Each candle is a Kite ``[datetime, open, high, low, close, volume, oi]`` list.
+    """
+    result = client.historical_day_candles(instrument_token, from_date, to_date)
+    if not result.ok:
+        log.warning("gateway.historical_day_error", instrument_token=instrument_token,
+                    reason=result.reason)
+        return JSONResponse(
+            content={"candles": [], "error": result.message or result.reason},
+            headers=_NO_STORE,
+        )
+    return JSONResponse(
+        content={"candles": result.data or [], "error": None},
         headers=_NO_STORE,
     )
