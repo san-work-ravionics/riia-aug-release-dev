@@ -549,13 +549,15 @@ function renderGroupCard(gid, eff) {
         ${tableSection}
       </div>
       <!-- Month at-expiry panel (where P&L history used to be) -->
-      ${renderMonthExpiryPanel()}
+      ${renderMonthExpiryPanel(gid)}
     </div>`;
 }
 
 // ── Month at-expiry panel ─────────────────────────────────────────────────────
-// P&L at expiry for the selected und+month: the tile total, then each group and the pool.
-function renderMonthExpiryPanel() {
+// When gid is given (called from a group card): show that group's at-expiry as the
+// primary number with the month total as a secondary reference row.
+// Without gid: show the month total at the top, all groups listed below.
+function renderMonthExpiryPanel(gid) {
   const { groups, total, pool } = manTileTotals(manSelectedUnd, manSelectedMonth,
                                                 { groupState: manGroupState, assign: manAssign });
   const val = v => v == null
@@ -567,6 +569,24 @@ function renderMonthExpiryPanel() {
       <span style="font-weight:600;">${val(p.pnl_at_expiry)}</span>
     </div>`;
   const has = p => p.lot_count || p.closed_count;
+
+  if (gid) {
+    const gTot = groups.find(x => x.id === gid);
+    const gEff = manGroupEffective(gid);
+    const hasG = gTot && has(gTot);
+    return `
+      <div class="man-spark-panel">
+        <div class="man-spark-title">${t('man.exp_lbl')} · ${_escHtml(gEff.name)}</div>
+        <div style="font-family:var(--fm);font-size:20px;font-weight:700;margin:2px 0 2px;">${hasG ? val(gTot.pnl_at_expiry) : '—'}</div>
+        <div style="font-family:var(--fm);font-size:10px;color:var(--t3);margin-bottom:8px;">
+          ${t('man.now_lbl')}&nbsp;${hasG ? val(gTot.pnl_now) : '—'}
+        </div>
+        ${hasG && gTot.pnl_at_expiry == null
+          ? `<div class="man-spark-empty" style="padding:4px 0;">${t('man.exp_needs_refresh')}</div>` : ''}
+        ${has(total) ? `<div style="border-top:1px solid var(--border);padding-top:6px;">${row(`${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}`, total)}</div>` : ''}
+      </div>`;
+  }
+
   const rows = groups.filter(has).map(g => {
     const icon = (MAN_GROUPS.find(x => x.id === g.id) || {}).icon || '';
     return row(`${icon} ${_escHtml(g.name)}`, g);
