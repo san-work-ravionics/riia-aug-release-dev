@@ -98,6 +98,14 @@ def test_all_three_endpoints_in_router():
         assert path in router_text, f"Endpoint path missing: {path}"
 
 
+def test_hedge_suggestions_uses_current_user_id_not_user_id():
+    router_text = (
+        REPO_ROOT / "src" / "rita" / "api" / "experience" / "fno_hedge_signal.py"
+    ).read_text()
+    assert "current_user.id" in router_text, "Must use current_user.id (UserModel PK is 'id')"
+    assert "current_user.user_id" not in router_text, "user_id attr does not exist on UserModel"
+
+
 # ── 3. _weekly_stats helper ───────────────────────────────────────────────────
 
 def test_weekly_stats_needs_at_least_6_closes():
