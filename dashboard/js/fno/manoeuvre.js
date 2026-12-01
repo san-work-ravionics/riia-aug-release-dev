@@ -625,7 +625,10 @@ function renderHistoryCharts(gid) {
   destroyChart(id);
   host.innerHTML = `
       <div class="man-spark-panel">
-        <div class="man-spark-title">${t('man.pnl_history')} · ${_escHtml(manGroupEffective(gid).name)} / ${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}</div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <div class="man-spark-title" style="flex:1;">${t('man.pnl_history')} · ${_escHtml(manGroupEffective(gid).name)} / ${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}</div>
+          <button id="man-save-pnl-btn" class="man-csv-btn" onclick="manSavePnlSnapshot()" style="font-size:10px;padding:2px 8px;">${t('man.save_pnl_btn')}</button>
+        </div>
         <div class="man-spark-wrap"><canvas id="${id}"></canvas></div>
         <div id="${id}-empty" class="man-spark-empty" style="display:none;">
           ${t('man.no_history')}<br>${t('man.history_hint')}
@@ -888,6 +891,26 @@ export function manSaveCsv() {
   a.download = `manoeuvre_${manSelectedMonth}_${today}.csv`;
   document.body.appendChild(a); a.click();
   document.body.removeChild(a); URL.revokeObjectURL(a.href);
+}
+
+// ── Save P&L Snapshot ─────────────────────────────────────────────────────────
+export async function manSavePnlSnapshot() {
+  if (!manSelectedUnd || !manSelectedMonth) return;
+  const btn = document.getElementById('man-save-pnl-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  try {
+    const setup = await manFetchSetup(manSelectedUnd, manSelectedMonth);
+    const saved = await manRecordHistory(manSelectedUnd, manSelectedMonth, setup);
+    if (saved) {
+      await manLoadHistory(manSelectedMonth);
+      renderHistoryCharts(manActiveTab);
+    }
+  } catch (e) {
+    console.warn('[manoeuvre] manual P&L save failed', e);
+  } finally {
+    const b = document.getElementById('man-save-pnl-btn');
+    if (b) { b.disabled = false; b.textContent = t('man.save_pnl_btn'); }
+  }
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
