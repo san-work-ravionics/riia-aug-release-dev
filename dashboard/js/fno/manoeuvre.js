@@ -563,10 +563,24 @@ function renderMonthExpiryPanel(gid) {
   const val = v => v == null
     ? '<span style="color:var(--t4);">—</span>'
     : `<span class="${pnlClass(v)}">${fmtPnl(v)}</span>`;
+  // Two equal-weight KPI tiles: Now | At Expiry
+  const kpiPair = (p, hasP) => `
+    <div style="display:flex;gap:8px;margin:4px 0 6px;">
+      <div style="flex:1;background:var(--surface2);border-radius:4px;padding:5px 7px;">
+        <div style="font-family:var(--fm);font-size:9px;color:var(--t3);margin-bottom:2px;">${t('man.now_lbl')}</div>
+        <div style="font-family:var(--fm);font-size:14px;font-weight:700;">${hasP ? val(p.pnl_now) : '—'}</div>
+      </div>
+      <div style="flex:1;background:var(--surface2);border-radius:4px;padding:5px 7px;">
+        <div style="font-family:var(--fm);font-size:9px;color:var(--t3);margin-bottom:2px;">${t('man.exp_lbl')}</div>
+        <div style="font-family:var(--fm);font-size:14px;font-weight:700;">${hasP ? val(p.pnl_at_expiry) : '—'}</div>
+      </div>
+    </div>`;
+  // Secondary row shows both Now and At Expiry
   const row = (label, p) => `
-    <div style="display:flex;justify-content:space-between;gap:8px;font-family:var(--fm);font-size:11px;padding:2px 0;">
-      <span style="color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${label}</span>
-      <span style="font-weight:600;">${val(p.pnl_at_expiry)}</span>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-family:var(--fm);font-size:11px;padding:2px 0;">
+      <span style="color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">${label}</span>
+      <span style="color:var(--t3);font-size:9px;white-space:nowrap;">${val(p.pnl_now)}</span>
+      <span style="font-weight:600;white-space:nowrap;">${val(p.pnl_at_expiry)}</span>
     </div>`;
   const has = p => p.lot_count || p.closed_count;
 
@@ -577,13 +591,10 @@ function renderMonthExpiryPanel(gid) {
     return `
       <div class="man-spark-panel">
         <div class="man-spark-title">${t('man.exp_lbl')} · ${_escHtml(gEff.name)}</div>
-        <div style="font-family:var(--fm);font-size:20px;font-weight:700;margin:2px 0 2px;">${hasG ? val(gTot.pnl_at_expiry) : '—'}</div>
-        <div style="font-family:var(--fm);font-size:10px;color:var(--t3);margin-bottom:8px;">
-          ${t('man.now_lbl')}&nbsp;${hasG ? val(gTot.pnl_now) : '—'}
-        </div>
+        ${kpiPair(gTot, hasG)}
         ${hasG && gTot.pnl_at_expiry == null
           ? `<div class="man-spark-empty" style="padding:4px 0;">${t('man.exp_needs_refresh')}</div>` : ''}
-        ${has(total) ? `<div style="border-top:1px solid var(--border);padding-top:6px;">${row(`${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}`, total)}</div>` : ''}
+        ${has(total) ? `<div style="border-top:1px solid var(--border);padding-top:4px;">${row(`${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}`, total)}</div>` : ''}
       </div>`;
   }
 
@@ -594,13 +605,10 @@ function renderMonthExpiryPanel(gid) {
   return `
       <div class="man-spark-panel">
         <div class="man-spark-title">${t('man.exp_lbl')} · ${manSelectedUnd} ${manSelectedMonth}</div>
-        <div style="font-family:var(--fm);font-size:20px;font-weight:700;margin:2px 0 2px;">${has(total) ? val(total.pnl_at_expiry) : '—'}</div>
-        <div style="font-family:var(--fm);font-size:10px;color:var(--t3);margin-bottom:8px;">
-          ${t('man.now_lbl')}&nbsp;${has(total) ? val(total.pnl_now) : '—'}
-        </div>
+        ${kpiPair(total, has(total))}
         ${has(total) && total.pnl_at_expiry == null
           ? `<div class="man-spark-empty" style="padding:4px 0;">${t('man.exp_needs_refresh')}</div>` : ''}
-        <div style="border-top:1px solid var(--border);padding-top:6px;overflow-y:auto;">${rows}</div>
+        <div style="border-top:1px solid var(--border);padding-top:4px;overflow-y:auto;">${rows}</div>
       </div>`;
 }
 
