@@ -76,4 +76,4 @@ EXPOSE 8000
 
 # F52 Phase 3: start kite_gateway (port 8002) alongside RITA
 # KITE_GATEWAY_KEY must be set in the container env (same secret for both processes)
-CMD ["sh", "-c", "/app/venv/bin/uvicorn kite_gateway.main:app --host 127.0.0.1 --port 8002 --log-level warning & /app/venv/bin/alembic upgrade head && /app/venv/bin/uvicorn rita.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "/app/venv/bin/uvicorn kite_gateway.main:app --host 0.0.0.0 --port 8002 --log-level warning & /app/venv/bin/alembic upgrade head && /app/venv/bin/uvicorn rita.main:app --host 0.0.0.0 --port 8000"]

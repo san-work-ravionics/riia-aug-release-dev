@@ -233,6 +233,7 @@ jobs:
               --name rita \
               --restart unless-stopped \
               -p 127.0.0.1:8000:8000 \
+              -p 127.0.0.1:8002:8002 \
               -e RITA_ENV=production \
               -e RITA_JWT_SECRET='${{ secrets.RITA_JWT_SECRET }}' \
               -e RITA_GOOGLE_CLIENT_ID='${{ secrets.GOOGLE_CLIENT_ID }}' \
