@@ -17,7 +17,6 @@ so nonces issued by /auth/login survive to the /auth/callback call.
 from __future__ import annotations
 
 import hmac
-import os
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -27,7 +26,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
-from kite_gateway.src.config import get_post_login_redirect
+from kite_gateway.src.config import get_gateway_key, get_post_login_redirect
 from kite_gateway.src.session import (
     KiteClient,
     KiteSessionService,
@@ -53,9 +52,9 @@ def _require_gateway_key(
     """Constant-time comparison of the provided key against KITE_GATEWAY_KEY.
     Returns None on success; raises HTTP 401 on mismatch or missing key.
     """
-    configured = os.environ.get("KITE_GATEWAY_KEY", "").strip()
-    if not configured or len(configured) < 32:
-        # Key not configured: reject all requests
+    try:
+        configured = get_gateway_key()
+    except RuntimeError:
         raise HTTPException(status_code=401, detail="unauthorized")
     provided = x_kite_gateway_key or ""
     if not hmac.compare_digest(configured.encode("utf-8"), provided.encode("utf-8")):
