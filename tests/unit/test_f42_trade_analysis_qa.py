@@ -189,7 +189,7 @@ def test_round_trips_floor_with_partial_lot():
 
 
 # ── client: extra edges (F46 P4 — kite_market_data wraps KiteClient) ──────────
-_T = "rita.services.kite_market_data.KiteClient.from_settings"
+_T = "rita.services.kite_market_data.KiteGatewayClient.from_settings"
 
 
 def _kc(**overrides):

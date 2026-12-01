@@ -12,7 +12,7 @@ import pytest
 from rita.services.kite_client import KiteResult
 from rita.services.kite_market_data import fetch_kite_quote
 
-_KCF = "rita.services.kite_market_data.KiteClient.from_settings"
+_KCF = "rita.services.kite_market_data.KiteGatewayClient.from_settings"
 _ROUTE_CLIENT = "rita.api.experience.fno_kite_live.fetch_kite_quote"
 _KEY_REPO = "rita.services.hedge_plan_service.UserPortfolioKeyRepo"  # F44 P1: GET logic moved to HedgePlanService
 _PLAN_REPO = "rita.services.hedge_plan_service.UserHedgePlanRepo"  # F44 P1: GET logic moved to HedgePlanService

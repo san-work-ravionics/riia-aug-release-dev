@@ -13,7 +13,7 @@ import pytest
 from rita.services.kite_client import KiteResult
 
 _ENDPOINT = "/api/v1/workflow/fno/experiment-fetch-data"
-_KCF = "rita.api.v1.workflow.fno_experiment_fetch.KiteClient.from_settings"
+_KCF = "rita.api.v1.workflow.fno_experiment_fetch.KiteGatewayClient.from_settings"
 _SETTINGS = "rita.api.v1.workflow.fno_experiment_fetch.get_settings"
 
 

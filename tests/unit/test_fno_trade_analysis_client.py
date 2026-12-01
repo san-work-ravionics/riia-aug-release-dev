@@ -18,7 +18,7 @@ from rita.services.kite_market_data import (
     fetch_live_trades,
 )
 
-_KCF = "rita.services.kite_market_data.KiteClient.from_settings"
+_KCF = "rita.services.kite_market_data.KiteGatewayClient.from_settings"
 
 
 def _client(**overrides):
