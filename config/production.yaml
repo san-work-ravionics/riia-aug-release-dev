@@ -24,3 +24,4 @@ security:
 # (/app itself is root-owned), so the handed-over Kite session file lives there.
 integrations:
   kite_session_file: "/app/rita_output/zerodha-access-token.json"
+  kite_gateway_url: "http://localhost:8002"
