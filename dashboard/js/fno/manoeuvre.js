@@ -625,10 +625,7 @@ function renderHistoryCharts(gid) {
   destroyChart(id);
   host.innerHTML = `
       <div class="man-spark-panel">
-        <div style="display:flex;align-items:center;gap:8px;">
-          <div class="man-spark-title" style="flex:1;">${t('man.pnl_history')} · ${_escHtml(manGroupEffective(gid).name)} / ${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}</div>
-          <button id="man-save-pnl-btn" class="man-csv-btn" onclick="manSavePnlSnapshot()" style="font-size:10px;padding:2px 8px;">${t('man.save_pnl_btn')}</button>
-        </div>
+        <div class="man-spark-title">${t('man.pnl_history')} · ${_escHtml(manGroupEffective(gid).name)} / ${t('man.total_lbl')} ${manSelectedUnd} ${manSelectedMonth}</div>
         <div class="man-spark-wrap"><canvas id="${id}"></canvas></div>
         <div id="${id}-empty" class="man-spark-empty" style="display:none;">
           ${t('man.no_history')}<br>${t('man.history_hint')}
