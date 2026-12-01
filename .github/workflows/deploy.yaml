@@ -240,8 +240,8 @@ jobs:
               -e RITA_BASE_URL='${{ secrets.RITA_BASE_URL }}' \
               -e KITE_API_KEY='${{ secrets.KITE_API_KEY }}' \
               -e KITE_API_SECRET='${{ secrets.KITE_API_SECRET }}' \
-              -e KITE_REDIRECT_URL='https://riia.ravionics.nl/api/v1/kite/callback' \
-              -e RITA_KITE_PUSH_KEY='${{ secrets.RITA_KITE_PUSH_KEY }}' \
+              -e KITE_REDIRECT_URL='https://riia.ravionics.nl/kite/auth/callback' \
+              -e KITE_GATEWAY_KEY='${{ secrets.KITE_GATEWAY_KEY }}' \
               -v /opt/rita_input:/app/data \
               -v /opt/rita_output:/app/rita_output \
               --memory 900m \
@@ -268,6 +268,19 @@ jobs:
           done
           echo "Health check timed out."
           exit 1
+
+      # F52 Phase 3: sync nginx config and reload — runs after RITA is confirmed healthy
+      - name: Apply nginx config on EC2
+        run: |
+          rsync -av \
+            -e "ssh -o StrictHostKeyChecking=no" \
+            terraform/rita.nginx.conf \
+            ubuntu@${{ secrets.AWS_EC2_IP }}:/tmp/rita.nginx.conf
+          ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.AWS_EC2_IP }} \
+            "sudo cp /tmp/rita.nginx.conf /etc/nginx/sites-enabled/rita.conf \
+             && sudo nginx -t \
+             && sudo systemctl reload nginx \
+             && echo 'nginx reloaded OK'"
 
       - name: Container logs on failure
         if: failure()
