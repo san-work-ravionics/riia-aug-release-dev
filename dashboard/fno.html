@@ -1033,6 +1033,22 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
       <div id="man-advice-panel" style="flex:0 0 40%;min-width:0;"><div class="man-spark-panel"><div class="man-spark-title">Behaviour Analysis</div><div style="font-family:var(--fm);font-size:11px;color:var(--t3);padding:8px 0;">Select a tile to see analysis.</div></div></div>
     </div>
 
+    <!-- F45 Phase C — Hedge Signal card -->
+    <div id="sec-hedge-signal" class="card" style="margin-bottom:8px;">
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1.5px solid var(--border);">
+        <span class="card-title" style="margin:0;">Hedge Signal</span>
+        <span id="hedge-signal-plan-status" style="font-size:11px;color:var(--t3);flex:1;"></span>
+        <span id="hedge-signal-gap" style="font-size:11px;font-weight:600;"></span>
+      </div>
+      <div style="padding:10px;">
+        <div id="hedge-signal-status" style="font-size:11px;color:var(--t3);margin-bottom:6px;"></div>
+        <div style="height:180px;position:relative;margin-bottom:12px;">
+          <canvas id="cv-hedge-pnl"></canvas>
+        </div>
+        <div id="hedge-suggestion-table"></div>
+      </div>
+    </div>
+
     <!-- Section 2: Groups -->
     <div class="card" style="margin-bottom:8px;">
       <!-- Single toolbar row: label + tabs + buttons -->

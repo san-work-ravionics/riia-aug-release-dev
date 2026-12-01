@@ -54,6 +54,7 @@ import {
   manSavePnlSnapshot,
 } from './manoeuvre.js';
 import { loadManoeuvreAdvice } from './manoeuvre-advice.js';
+import { loadHedgeSignal } from './hedge-signal.js';
 import { loadKiteStatus, kiteLogin, kiteHandleLoginReturn } from './kite-session.js';
 
 // ── Window bindings for inline onclick= attributes ────────────────────────────
@@ -87,6 +88,7 @@ window.manSaveCsv         = manSaveCsv;
 window.manRefreshLive     = manRefreshLive;
 window.manSavePnlSnapshot = manSavePnlSnapshot;
 window.loadManoeuvreAdvice = loadManoeuvreAdvice;  // F47 P3 — Behaviour advice panel
+window.loadHedgeSignal = loadHedgeSignal;           // F45 P-C — Hedge Signal card
 
 import { init as loadEquityScenarios } from '../scenarios/equity-scenarios.js';
 import { initI18n, setLanguage, applyTranslations } from '../shared/i18n.js';
@@ -155,7 +157,7 @@ _sectionLoaders['portfolio-hedge'] = _hwAlias('exposure');
 
 // F46 — opening Manoeuvre loads the Zerodha login chip and refreshes the tiles from Zerodha
 // (manRefreshLive shows "not logged in" in the chip note without calling Kite when logged out).
-_sectionLoaders['manoeuvre'] = () => { loadKiteStatus(); manRefreshLive(); };
+_sectionLoaders['manoeuvre'] = () => { loadKiteStatus(); manRefreshLive(); loadHedgeSignal(); };
 window.kiteLogin = kiteLogin;
 window.loadKiteStatus = loadKiteStatus;
 
