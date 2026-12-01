@@ -73,7 +73,7 @@ def get_hedge_suggestions(
 ) -> HedgeSuggestionsResponse:
     """Hedge instrument suggestions comparing projected P&L against Journey monthly target."""
     return svc.get_suggestions(
-        user_id=current_user.user_id,
+        user_id=current_user.id,
         und=und,
         month=month,
     )
