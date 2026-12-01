@@ -76,7 +76,7 @@ def _build_obs_v1(row: object, n_obs: int, prev_alloc: float = 1.0) -> list[floa
     ]
     if n_obs >= 9 and "ema_ratio" in row.index:
         obs.append(float(np.clip((float(row["ema_ratio"]) - 1.0) * 20, -3, 3)))
-    return __import__("numpy").array(obs[:n_obs], dtype=__import__("numpy").float32)
+    return np.array(obs[:n_obs], dtype=np.float32)
 
 
 def _get_model_action(underlying: str) -> tuple[int, str | None]:
@@ -286,11 +286,11 @@ class HedgeSignalService:
                     [(wp.week_date, wp.projected_close) for wp in ip.weeks],
                 )
 
-        week_dates = (
-            [wp.week_date for wp in projections_resp.instruments[0].weeks]
-            if projections_resp.instruments and projections_resp.instruments[0].weeks
-            else []
-        )
+        week_dates: list[str] = []
+        for _ip in projections_resp.instruments:
+            if _ip.weeks:
+                week_dates = [wp.week_date for wp in _ip.weeks]
+                break
 
         # Get all man_pnl_history rows; filter to latest entry per group
         all_rows = self._pnl_repo.read_all()
@@ -441,7 +441,7 @@ class HedgeSignalService:
                 if action == 0:
                     # Bearish signal → protective puts
                     suggestions.append(HedgeSuggestion(
-                        instrument=f"{inst}FUT",
+                        instrument=inst,
                         action="BUY_PUT",
                         strike_guidance="ATM − 200 (nearest 50-strike put)",
                         lot_quantity=lot_qty,
@@ -454,7 +454,7 @@ class HedgeSignalService:
                 elif action == 2:
                     # Bullish but lagging target → calls to capture upside
                     suggestions.append(HedgeSuggestion(
-                        instrument=f"{inst}FUT",
+                        instrument=inst,
                         action="BUY_CALL",
                         strike_guidance="ATM (nearest 50-strike call)",
                         lot_quantity=lot_qty,
@@ -467,7 +467,7 @@ class HedgeSignalService:
                 else:
                     # Neutral signal; still flag the gap
                     suggestions.append(HedgeSuggestion(
-                        instrument=f"{inst}FUT",
+                        instrument=inst,
                         action="NONE",
                         strike_guidance="N/A — neutral signal",
                         lot_quantity=0,
@@ -483,7 +483,7 @@ class HedgeSignalService:
             has_buy_put = any(s.action == "BUY_PUT" for s in suggestions)
             if not has_buy_put:
                 suggestions.append(HedgeSuggestion(
-                    instrument="NIFTYFUT",
+                    instrument="NIFTY",
                     action="BUY_PUT",
                     strike_guidance="ATM − 200 (nearest 50-strike put)",
                     lot_quantity=1,
