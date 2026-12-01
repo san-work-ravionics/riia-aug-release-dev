@@ -277,7 +277,8 @@ jobs:
             terraform/rita.nginx.conf \
             ubuntu@${{ secrets.AWS_EC2_IP }}:/tmp/rita.nginx.conf
           ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.AWS_EC2_IP }} \
-            "sudo cp /tmp/rita.nginx.conf /etc/nginx/sites-enabled/rita.conf \
+            "sudo rm -f /etc/nginx/sites-enabled/default \
+             && sudo cp /tmp/rita.nginx.conf /etc/nginx/sites-enabled/rita.conf \
              && sudo nginx -t \
              && sudo systemctl reload nginx \
              && echo 'nginx reloaded OK'"
