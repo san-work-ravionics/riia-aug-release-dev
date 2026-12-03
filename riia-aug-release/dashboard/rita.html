@@ -67,6 +67,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--fd);font-size:13px
 .btn-run{background:var(--run);color:#fff;border-color:var(--run);}
 .btn-run:hover{opacity:.88;}
 .btn-sm{padding:4px 10px;font-size:11px;}
+.btn-xs{padding:2px 6px;font-size:13px;border-radius:3px;border-width:1px;line-height:1.2;}
 .btn:disabled{opacity:.4;cursor:not-allowed;}
 
 /* ── Sidebar ─────────────────────────────────────────────── */
@@ -303,6 +304,11 @@ tr:hover td{background:var(--surface2);}
 .geo-kpi{cursor:pointer;border:1.5px solid transparent;border-radius:var(--r);transition:border-color .15s,background .15s;}
 .geo-kpi:hover{border-color:var(--border2);background:var(--surface2);}
 .geo-kpi-active{border-color:var(--run) !important;background:var(--run-bg) !important;}
+
+/* ── Model Evaluation instrument tiles ─────────────────────── */
+.me-inst-tile{cursor:pointer;border:1.5px solid transparent;border-radius:var(--r);transition:border-color .15s,background .15s;}
+.me-inst-tile:hover{border-color:var(--border2);background:var(--surface2);}
+.me-inst-active{border-color:var(--mon) !important;background:rgba(107,47,160,0.06) !important;}
 </style>
 <link rel="stylesheet" href="css/responsive.css">
 </head>
@@ -321,7 +327,7 @@ tr:hover td{background:var(--surface2);}
       <svg width="14" height="14" viewBox="0 0 16 16"><path d="M8 1L1 5v6l7 4 7-4V5L8 1zm0 1.8L13.5 6 8 9.2 2.5 6 8 2.8zM2 7.1l5.5 3.2v3.9L2 11V7.1zm7.5 7.1v-3.9L15 7.1V11l-5.5 3.2z"/></svg>
     </div>
     <span class="logo-name">RITA</span>
-    <span class="logo-ver">v1.0.0</span>
+    <span class="logo-ver app-ver">v…</span>
   </a>
 
   <div class="topbar-mid"></div>
@@ -377,6 +383,12 @@ tr:hover td{background:var(--surface2);}
     <div class="nav-item p01" data-s="technical-analysis" onclick="show('technical-analysis',this)">
       <span class="nav-icon">📈</span><span data-i18n="nav.technical_analysis">Technical Analysis</span>
     </div>
+    <div class="nav-item p01" data-s="asta-signals" onclick="show('asta-signals',this)">
+      <span class="nav-icon">◎</span> Signals
+    </div>
+    <div class="nav-item p01" data-s="algos" onclick="show('algos',this)">
+      <span class="nav-icon">⟐</span> Algos
+    </div>
     <div class="nav-item p01" data-s="strategy" onclick="show('strategy',this)">
       <span class="nav-icon">◎</span> <span data-i18n="heading.strategy">Strategy</span>
     </div>
@@ -386,6 +398,9 @@ tr:hover td{background:var(--surface2);}
     <div class="nav-label" style="color:var(--warn)">Phase 02 — Backtest</div>
     <div class="nav-item p02" data-s="scenarios" onclick="show('scenarios',this)">
       <span class="nav-icon">◎</span> Scenarios
+    </div>
+    <div class="nav-item p02" data-s="algo-performance" onclick="show('algo-performance',this)">
+      <span class="nav-icon">📊</span> Algo Performance
     </div>
   </div>
 
@@ -399,6 +414,9 @@ tr:hover td{background:var(--surface2);}
     </div>
     <div class="nav-item p03" data-s="explain" onclick="show('explain',this)">
       <span class="nav-icon">◎</span> <span data-i18n="heading.explainability">Explainability</span>
+    </div>
+    <div class="nav-item p03" data-s="model-eval" onclick="show('model-eval',this)">
+      <span class="nav-icon">◎</span> Model Evaluation
     </div>
   </div>
 
@@ -573,6 +591,388 @@ tr:hover td{background:var(--surface2);}
     <div class="chart-wrap" style="margin:0">
       <div class="chart-title">RSI-14 <span style="font-weight:400;color:var(--t3);font-size:11px">— 30 oversold · 70 overbought</span></div>
       <div class="chart-box" style="height:150px"><canvas id="chart-ta-rsi"></canvas></div>
+    </div>
+  </div>
+</section>
+
+
+<!-- ════════════════ ASTA SIGNALS ════════════════ -->
+<section id="sec-asta-signals" class="section">
+  <div class="page-header">
+    <div><div class="page-title">Signals</div><div class="page-sub">ASTA Double Screen &amp; Triple Screen signal analysis — setup-level BUY / SELL labels with confidence scoring</div></div>
+    <div class="hdr-actions"><button class="btn btn-ghost btn-sm" onclick="loadAstaSignals()">Refresh</button></div>
+  </div>
+
+  <!-- KPI Summary -->
+  <div id="asta-summary" class="card" style="margin-bottom:16px">Loading signal data…</div>
+
+  <!-- Setup Breakdown -->
+  <div class="card" style="margin-bottom:16px">
+    <div class="card-hdr"><span class="card-title">Setup Breakdown</span><span style="font-weight:400;color:var(--t3);font-size:11px;margin-left:8px">— signals per ASTA setup</span></div>
+    <div id="asta-setup-breakdown" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px"></div>
+  </div>
+
+  <!-- Price + Signal Markers chart -->
+  <div class="chart-wrap">
+    <div class="chart-title">Price &amp; Signal Markers <span style="font-weight:400;color:var(--t3);font-size:11px">— ▲ BUY · ▼ SELL overlaid on close price</span></div>
+    <div class="chart-box" style="height:260px"><canvas id="chart-asta-price"></canvas></div>
+  </div>
+
+  <!-- Row: Setup Donut + Confidence Histogram + Stochastic -->
+  <div class="card-row-3">
+    <div class="chart-wrap" style="margin:0">
+      <div class="chart-title">Setup Distribution <span style="font-weight:400;color:var(--t3);font-size:11px">— signal share by setup</span></div>
+      <div class="chart-box" style="height:200px"><canvas id="chart-asta-setup"></canvas></div>
+    </div>
+    <div class="chart-wrap" style="margin:0">
+      <div class="chart-title">Confidence Distribution <span style="font-weight:400;color:var(--t3);font-size:11px">— histogram of signal confidence scores</span></div>
+      <div class="chart-box" style="height:200px"><canvas id="chart-asta-conf"></canvas></div>
+    </div>
+    <div class="chart-wrap" style="margin:0">
+      <div class="chart-title">Stochastic Oscillator <span style="font-weight:400;color:var(--t3);font-size:11px">— %K / %D · PCO/NCO triggers</span></div>
+      <div class="chart-box" style="height:200px"><canvas id="chart-asta-stoch"></canvas></div>
+    </div>
+  </div>
+
+  <!-- Recent Signals Table -->
+  <div class="card" style="margin-top:16px">
+    <div class="card-hdr"><span class="card-title">Recent Signals</span><span style="font-weight:400;color:var(--t3);font-size:11px;margin-left:8px">— last 20 BUY / SELL signals</span></div>
+    <div style="overflow-x:auto;max-height:280px;overflow-y:auto">
+      <table class="tbl">
+        <thead style="position:sticky;top:0;background:var(--surface);z-index:1"><tr>
+          <th>Date</th><th>Signal</th><th>Setup</th><th>Close</th><th>Confidence</th><th>Stop Loss</th><th>Target</th><th>Outcome</th><th>Points</th>
+        </tr></thead>
+        <tbody id="asta-recent-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Methodology -->
+  <details class="card" style="margin-top:16px">
+    <summary class="card-hdr" style="cursor:pointer"><span class="card-title">Methodology</span></summary>
+    <div style="padding:12px 16px;font-size:12px;color:var(--t2);line-height:1.6">
+      <p><strong>SMM Double Screen</strong> — simplest setup. Screen 1 (Tide): Monthly MACD histogram direction confirms macro trend. Screen 2 (Wave): Stochastic PCO/NCO crossover on the weekly timeframe. Entry trigger: at least one Ripple-level confirmation — bullish/bearish candlestick pattern, high-volume candle, EMA crossover, or chart pattern (Double Bottom/Top).</p>
+      <p style="margin-top:8px"><strong>GEO PAN Triple Screen</strong> — stricter multi-timeframe trend-following. All three screens (Tide + Wave + Ripple) must align: monthly uptrend, weekly retracement to Fibonacci support, daily bullish chart pattern (DB/FBD) + reversal candlestick.</p>
+      <p style="margin-top:8px"><strong>GEO PAN Swing Trader (DB/DT)</strong> — reversal setup at Bollinger Band extremes. Requires BB squeeze/BBNC on the Tide, a Double Bottom or Double Top on the Wave, and a reversal candlestick on the Ripple.</p>
+      <p style="margin-top:8px"><strong>GEO PAN Momentum BB</strong> — BB Challenge with trendline-break proxy. Both Tide and Wave must show BB upper/lower challenge, aligned RSI &gt; 50 (buy) or &lt; 50 (sell), and MACD histogram confirming direction.</p>
+      <p style="margin-top:8px"><strong>Confidence Score:</strong> (mandatory_met + optional_met) / total_conditions. Range 0–1. Higher confidence = more conditions satisfied beyond the mandatory gate.</p>
+    </div>
+  </details>
+</section>
+
+
+<!-- ════════════════ ALGOS ════════════════ -->
+<section id="sec-algos" class="section">
+  <div class="page-header">
+    <div>
+      <div class="page-title">Algos</div>
+      <div class="page-sub">Register ASTA or DDQN algorithms, set them live, and inspect performance dashboards</div>
+    </div>
+  </div>
+
+  <!-- Concepts cards -->
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
+    <div class="card">
+      <div class="card-hdr" style="cursor:pointer" onclick="toggleLearnCard('algo-what')">
+        <span class="card-title">What is an Algo?</span>
+        <span id="learn-chevron-algo-what">▶</span>
+      </div>
+      <div id="learn-body-algo-what" class="card-body" style="display:none;padding:12px;font-size:13px;color:var(--t2);line-height:1.6">
+        <p style="margin:0 0 10px">An algo here is more than a signal trigger. When a setup fires, the algorithm uses its underlying model — either an ASTA rule-set or the DDQN neural network — to <strong>compute three values: entry price, stop-loss, and target</strong>. These are derived from the instrument's current state and the model's confidence in the trade, not from fixed rules.</p>
+        <p style="margin:0">An algo marked Live participates in RITA's signal pipeline. One that is Paused or unregistered is excluded from all feeds and backtests. The registry here is the single place to manage which strategies are armed at any time.</p>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-hdr" style="cursor:pointer" onclick="toggleLearnCard('algo-pipeline')">
+        <span class="card-title">Pipeline</span>
+        <span id="learn-chevron-algo-pipeline">▶</span>
+      </div>
+      <div id="learn-body-algo-pipeline" class="card-body" style="display:none;padding:12px;font-size:13px;color:var(--t2);line-height:1.6">
+        <p style="margin:0 0 10px">When a market event arrives, the <strong>classifier layer</strong> identifies the setup type and routes it to the matching algo. The algo engine then queries the instrument's live state, runs the model (rule-based for ASTA, inference for DDQN), and emits entry, SL, and target — which are written to the signal store.</p>
+        <p style="margin:0">The performance panel below reads from that signal store. The <strong>equity curve</strong> shows cumulative realised points across resolved trades. The <strong>entry / exit chart</strong> overlays each BUY and SELL signal at its entry price on the actual price series. The <strong>KPI tiles</strong> summarise aggregate statistics across all resolved trades for the full history, independent of the year filter.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Register Form (hidden by default) -->
+  <div id="algos-register-form" class="card" style="display:none;margin-bottom:16px">
+    <div class="card-hdr"><span class="card-title">Register Algorithm</span></div>
+    <div class="form-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px">
+      <div>
+        <label class="form-label">Name</label>
+        <input id="algos-register-name" class="form-input" type="text" placeholder="My ASTA Triple Screen" />
+      </div>
+      <div>
+        <label class="form-label">Type</label>
+        <select id="algos-register-type" class="form-input">
+          <option value="asta_setup">ASTA Setup</option>
+          <option value="ddqn">DDQN</option>
+        </select>
+      </div>
+      <div id="algos-setup-row">
+        <label class="form-label">Setup</label>
+        <select id="algos-register-setup" class="form-input">
+          <option value="">— select —</option>
+          <option value="triple_screen">GEO PAN Triple Screen</option>
+          <option value="smm_double_screen">SMM Double Screen</option>
+          <option value="swing_db_dt">GEO PAN Swing (DB/DT)</option>
+          <option value="momentum_bb">GEO PAN Momentum BB</option>
+        </select>
+      </div>
+      <div>
+        <label class="form-label">Instrument</label>
+        <select id="algos-register-instrument" class="form-input">
+          <option value="NIFTY">NIFTY</option>
+          <option value="BANKNIFTY">BANKNIFTY</option>
+        </select>
+      </div>
+      <div style="grid-column:1/-1">
+        <label class="form-label">Description (optional)</label>
+        <input id="algos-register-desc" class="form-input" type="text" placeholder="Short description…" />
+      </div>
+      <div style="grid-column:1/-1;display:flex;gap:8px">
+        <button id="algos-register-submit" class="btn btn-build btn-sm" onclick="algoSubmitRegister()">Register</button>
+        <button class="btn btn-ghost btn-sm" onclick="algoRegisterToggle()">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Registry + Signal split (flex row; signal panel opens to the right on Check Now) -->
+  <div id="algos-split-wrap" style="display:flex;gap:12px;align-items:flex-start;margin-bottom:16px">
+
+    <!-- Registry Table (60% when split, 100% at rest) -->
+    <div id="algos-registry-wrap" class="card" style="flex:1;min-width:0">
+      <div class="card-hdr">
+        <span class="card-title">Algorithm Registry</span>
+        <div class="hdr-actions">
+          <button class="btn btn-ghost btn-sm" onclick="algoRegisterToggle()">+ Register</button>
+          <button class="btn btn-ghost btn-sm" onclick="loadAlgos()">↺ Refresh</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Instrument / Setup</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="algos-registry-tbody">
+            <tr><td colspan="5" class="empty-row">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Signal Panel (40%; hidden until Check Now is clicked) -->
+    <div id="algos-signal-panel" class="card" style="display:none;flex:0 0 30%;min-width:0">
+      <div class="card-hdr">
+        <span id="algos-sig-title" class="card-title">Signal Check</span>
+        <div class="hdr-actions">
+          <button class="btn btn-ghost btn-sm" onclick="algoCloseSignal()">✕ Close</button>
+        </div>
+      </div>
+      <div id="algos-sig-error" style="padding:8px 16px;font-size:12px"></div>
+      <div style="padding:12px 16px">
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <tbody>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px;width:100px">Name</td><td id="algos-sig-name" style="padding:4px 0;font-weight:600"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">Instrument</td><td id="algos-sig-instrument" style="padding:4px 0"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">Type</td><td id="algos-sig-type" style="padding:4px 0"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">Signal</td><td id="algos-sig-signal" style="padding:4px 0;font-weight:700"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">Target</td><td id="algos-sig-target" style="padding:4px 0"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">Stop Loss</td><td id="algos-sig-stop-loss" style="padding:4px 0"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">Confidence</td><td id="algos-sig-confidence" style="padding:4px 0"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">Action</td><td id="algos-sig-action" style="padding:4px 0;font-weight:600"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">Allocation</td><td id="algos-sig-allocation" style="padding:4px 0"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">Live LTP</td><td id="algos-sig-ltp" style="padding:4px 0"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">Last Close</td><td id="algos-sig-close" style="padding:4px 0"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px">As of</td><td id="algos-sig-as-of" style="padding:4px 0"></td></tr>
+            <tr><td style="padding:4px 0;color:var(--t3);font-size:11px;vertical-align:top">Message</td><td id="algos-sig-message" style="padding:4px 0;font-style:italic;color:var(--t2)"></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Performance Panel (hidden until an algo is selected) -->
+  <div id="algos-perf-panel" class="card" style="display:none">
+    <div class="card-hdr">
+      <span id="algos-perf-title" class="card-title">Performance</span>
+    </div>
+
+    <!-- Year tabs -->
+    <div style="display:flex;align-items:center;gap:4px;padding:10px 16px;border-bottom:1px solid var(--bdr)">
+      <span style="font-size:11px;color:var(--t3);margin-right:4px">Year:</span>
+      <button class="btn btn-sm btn-ghost" id="algo-year-all" onclick="algoSetYear('all')">All</button>
+      <button class="btn btn-sm btn-ghost" id="algo-year-2022" onclick="algoSetYear(2022)">2022</button>
+      <button class="btn btn-sm btn-ghost" id="algo-year-2023" onclick="algoSetYear(2023)">2023</button>
+      <button class="btn btn-sm btn-ghost" id="algo-year-2024" onclick="algoSetYear(2024)">2024</button>
+      <button class="btn btn-sm btn-ghost" id="algo-year-2025" onclick="algoSetYear(2025)">2025</button>
+      <button class="btn btn-sm btn-build" id="algo-year-2026" onclick="algoSetYear(2026)">2026</button>
+    </div>
+
+    <!-- 3-panel row: equity chart | entry/exit chart | KPI tiles -->
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;padding:16px 16px 8px;gap:16px">
+      <div class="chart-wrap">
+        <div class="chart-title">Equity Curve <span style="font-weight:400;color:var(--t3);font-size:11px">— cumulative pts</span></div>
+        <div class="chart-box" style="height:260px"><canvas id="algo-chart-equity"></canvas></div>
+      </div>
+      <div class="chart-wrap">
+        <div class="chart-title">Entry / Exit <span style="font-weight:400;color:var(--t3);font-size:11px">— ▲ BUY · ▼ SELL on price</span></div>
+        <div class="chart-box" style="height:260px"><canvas id="algo-chart-signals"></canvas></div>
+      </div>
+      <!-- KPI tiles: 2-col × 5-row -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-content:start">
+        <div class="kpi kpi-sm">
+          <div class="kpi-label">No. of Trades</div>
+          <div class="kpi-val" id="algo-kpi-num-trades">—</div>
+        </div>
+        <div class="kpi kpi-sm">
+          <div class="kpi-label">Signal Rate</div>
+          <div class="kpi-val" id="algo-kpi-signal-rate">—</div>
+        </div>
+        <div class="kpi kpi-sm">
+          <div class="kpi-label">Profit Factor</div>
+          <div class="kpi-val" id="algo-kpi-profit-factor">—</div>
+        </div>
+        <div class="kpi kpi-sm">
+          <div class="kpi-label">Total Pts</div>
+          <div class="kpi-val" id="algo-kpi-total-pts">—</div>
+        </div>
+        <div class="kpi kpi-sm">
+          <div class="kpi-label">Targets Hit</div>
+          <div class="kpi-val" id="algo-kpi-num-targets">—</div>
+        </div>
+        <div class="kpi kpi-sm">
+          <div class="kpi-label">Stop Losses</div>
+          <div class="kpi-val" id="algo-kpi-num-stops">—</div>
+        </div>
+        <div class="kpi kpi-sm">
+          <div class="kpi-label">Avg Loss</div>
+          <div class="kpi-val" id="algo-kpi-avg-loss">—</div>
+        </div>
+        <div class="kpi kpi-sm">
+          <div class="kpi-label">Avg Win</div>
+          <div class="kpi-val" id="algo-kpi-avg-win">—</div>
+        </div>
+        <div class="kpi kpi-sm">
+          <div class="kpi-label">Avg Confidence</div>
+          <div class="kpi-val" id="algo-kpi-avg-confidence">—</div>
+        </div>
+        <div class="kpi kpi-sm">
+          <div class="kpi-label">Win Rate</div>
+          <div class="kpi-val" id="algo-kpi-win-rate">—</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Recent Signals Table -->
+    <div style="padding:0 12px 12px">
+      <div class="card-hdr" style="padding:0 0 8px"><span class="card-title" style="font-size:12px">Recent Signals (last 20)</span></div>
+      <div style="max-height:220px;overflow-y:auto;overflow-x:auto">
+        <table class="data-table">
+          <thead style="position:sticky;top:0;z-index:1;background:var(--bg2,#1e2228)">
+            <tr>
+              <th>Date</th>
+              <th>Signal</th>
+              <th>Close</th>
+              <th>Confidence</th>
+              <th>Outcome</th>
+            </tr>
+          </thead>
+          <tbody id="algos-recent-tbody">
+            <tr><td colspan="5" class="empty-row">Select an algo above to view signals</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+</section>
+
+
+<!-- ════════════════ ALGO PERFORMANCE ════════════════ -->
+<section class="section" id="sec-algo-performance">
+  <div class="page-hdr">
+    <div>
+      <div class="page-title">Algo Performance</div>
+      <div class="page-sub">Cross-strategy overview — compare win rate, total points, profit factor and signal rate across all registered algo strategies</div>
+    </div>
+    <div class="hdr-actions">
+      <span style="font-size:11px;color:var(--t3);align-self:center">Updated: <span id="algoperf-updated">—</span></span>
+      <button class="btn btn-ghost btn-sm" onclick="loadAlgoPerformance()">↺ Refresh</button>
+    </div>
+  </div>
+
+  <!-- Aggregate KPI tiles (5) -->
+  <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:14px">
+    <div class="card">
+      <div class="kpi-label">Total Algos</div>
+      <div class="kpi-value" id="algoperf-total-algos">—</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Live Algos</div>
+      <div class="kpi-value ok" id="algoperf-live-count">—</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Avg Win Rate</div>
+      <div class="kpi-value neu" id="algoperf-avg-win-rate">—</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Best Algo</div>
+      <div class="kpi-value" id="algoperf-best-algo" style="font-size:13px">—</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Total Signals</div>
+      <div class="kpi-value" id="algoperf-total-signals">—</div>
+    </div>
+  </div>
+
+  <!-- Algo scorecards -->
+  <div class="card">
+    <div class="card-hdr">
+      <span class="card-title">Strategy Scorecards</span>
+      <span class="card-sub">Win Rate · Total Pts · Profit Factor · Signal Rate · Trades</span>
+    </div>
+    <div class="agp-sc-grid" id="algoperf-scorecards">
+      <div class="empty">Loading…</div>
+    </div>
+  </div>
+
+  <!-- Win-rate bar chart + detail table in one row -->
+  <div style="display:grid;grid-template-columns:2fr 3fr;gap:14px;align-items:start">
+    <div class="chart-wrap" style="margin-bottom:0">
+      <div class="chart-title">Win Rate by Strategy (%)</div>
+      <div class="chart-box" style="height:320px"><canvas id="algoperf-chart" height="220"></canvas></div>
+    </div>
+
+    <div class="card" style="margin-bottom:0">
+      <div class="card-hdr"><span class="card-title">Strategy Detail</span></div>
+      <div class="tbl-wrap" style="max-height:320px">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th>Type</th>
+              <th>Instrument</th>
+              <th>Status</th>
+              <th style="text-align:right">Win Rate</th>
+              <th style="text-align:right">Total Pts</th>
+              <th style="text-align:right">Profit Factor</th>
+              <th style="text-align:right">Signal Rate</th>
+              <th style="text-align:right">Trades</th>
+            </tr>
+          </thead>
+          <tbody id="algoperf-table">
+            <tr><td colspan="9" class="empty">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </section>
@@ -964,6 +1364,40 @@ tr:hover td{background:var(--surface2);}
   </div>
 </section>
 
+<!-- ════════════════ MODEL EVALUATION ════════════════ -->
+<section class="section" id="sec-model-eval">
+  <div class="page-hdr">
+    <div><div class="page-title">Model Evaluation</div><div class="page-sub" style="display:flex;justify-content:space-between;align-items:baseline">Per-instrument RL diagnostic scorecard — 10-parameter assessment<span id="me-window-meta" style="font-size:11px;color:var(--t3)"></span></div></div>
+    <div class="hdr-actions"><button class="btn btn-ghost btn-sm" onclick="loadModelEval()">↺ Reload</button></div>
+  </div>
+
+  <!-- F34 P2.5: per-instrument summary table (latest training round) -->
+  <style>.me-sum-row.me-row-active td{background:rgba(0,86,184,0.10)}</style>
+  <div class="tbl-wrap" id="me-summary-table" style="margin-bottom:16px"><div class="empty">Loading...</div></div>
+
+  <!-- F34 P2.5: per-instrument evaluation plots (row click target) -->
+  <div id="me-eval-plots" style="margin-bottom:16px">
+    <div id="me-eval-plots-title" class="chart-title" style="margin-bottom:8px">Evaluation</div>
+    <div id="me-eval-plots-msg" class="empty" style="display:none"></div>
+    <div id="me-eval-charts" style="display:flex;gap:12px">
+      <div style="flex:1;min-width:0" class="chart-wrap">
+        <div class="chart-title">Equity Curve</div>
+        <div class="chart-box" style="height:200px"><canvas id="chart-me-equity"></canvas></div>
+      </div>
+      <div style="flex:1;min-width:0" class="chart-wrap">
+        <div class="chart-title">Drawdown</div>
+        <div class="chart-box" style="height:200px"><canvas id="chart-me-drawdown"></canvas></div>
+      </div>
+      <div style="flex:1;min-width:0" class="chart-wrap">
+        <div class="chart-title">Actions (Allocation)</div>
+        <div class="chart-box" style="height:200px"><canvas id="chart-me-actions"></canvas></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="me-content"><div class="empty">Loading...</div></div>
+</section>
+
 <!-- ════════════════ RISK VIEW ════════════════ -->
 <section class="section" id="sec-risk">
   <div class="page-hdr">
@@ -1001,7 +1435,7 @@ tr:hover td{background:var(--surface2);}
         <a class="btn btn-ghost btn-sm" href="/api/v1/backtest-daily" download="backtest_daily.json">↓ Backtest Daily (JSON)</a>
         <a class="btn btn-ghost btn-sm" href="/api/v1/performance-summary" download="performance_summary.json">↓ Performance Summary (JSON)</a>
         <a class="btn btn-ghost btn-sm" href="/api/v1/training-history" download="training_history.json">↓ Training History (JSON)</a>
-        <a class="btn btn-ghost btn-sm" href="/api/v1/mcp-calls" download="mcp_calls.json">↓ MCP Call Log (JSON)</a>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="downloadJSON('/api/v1/mcp-calls','mcp_calls.json')">↓ MCP Call Log (JSON)</button>
         <a class="btn btn-ghost btn-sm" href="/api/v1/shap" download="shap_importance.json">↓ SHAP Importance (JSON)</a>
         <a class="btn btn-ghost btn-sm" href="/api/v1/risk-timeline" download="risk_timeline.json">↓ Risk Timeline (JSON)</a>
       </div>
@@ -1191,73 +1625,102 @@ tr:hover td{background:var(--surface2);}
 
   </div>
 
-  <!-- Card 5: Model Building — Double DQN -->
-  <div class="card" style="margin-bottom:12px">
-    <div class="card-hdr" style="cursor:pointer" onclick="toggleLearnCard('model')">
-      <span class="card-title">Model Building — Double DQN</span>
-      <span id="learn-chevron-model">▼</span>
+  <!-- Row 3: Model Building + Combinatorial Optimization — 50/50 -->
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px">
+
+    <!-- Card 5: Model Building — Double DQN -->
+    <div class="card">
+      <div class="card-hdr" style="cursor:pointer" onclick="toggleLearnCard('model')">
+        <span class="card-title">Model Building — Double DQN</span>
+        <span id="learn-chevron-model">▶</span>
+      </div>
+      <div id="learn-body-model" class="card-body" style="display:none;font-size:13px;line-height:1.7;color:var(--t2)">
+        <p><strong>Framework:</strong> Stable-Baselines3 DQN with Double-Q target correction, implemented in <code>core/trading_env.py</code>.</p>
+        <p><strong>State Space:</strong> 8–9 features — daily_return, rsi_14, macd, bb_pct_b, trend_score, allocation, days_remaining, atr_ratio, ema_ratio.</p>
+        <p><strong>Action Space:</strong> Discrete(3) — Cash (0%), Half (50%), Full (100%) invested; the agent learns when to scale in and out.</p>
+        <p><strong>Network:</strong> MlpPolicy with two hidden layers of 256 units; replay buffer holds 100,000 transitions for stable off-policy learning.</p>
+        <p><strong>Seed Search:</strong> <code>train_best_of_n</code> in <code>core/ml_dispatch.py</code> runs N seeds, validates each on a held-out period, keeps the best Sharpe winner.</p>
+        <p><strong>Persistence:</strong> The winning model is serialised as <code>{model_name}.zip</code> via SB3's <code>model.save()</code> and reloaded for inference via <code>load_agent()</code>.</p>
+      </div>
     </div>
-    <div id="learn-body-model" class="card-body" style="font-size:13px;line-height:1.7;color:var(--t2)">
-      <p><strong>Framework:</strong> Stable-Baselines3 DQN with Double-Q target correction, implemented in <code>core/trading_env.py</code>.</p>
-      <p><strong>State Space:</strong> 8–9 features — daily_return, rsi_14, macd, bb_pct_b, trend_score, allocation, days_remaining, atr_ratio, ema_ratio.</p>
-      <p><strong>Action Space:</strong> Discrete(3) — Cash (0%), Half (50%), Full (100%) invested; the agent learns when to scale in and out.</p>
-      <p><strong>Network:</strong> MlpPolicy with two hidden layers of 256 units; replay buffer holds 100,000 transitions for stable off-policy learning.</p>
-      <p><strong>Seed Search:</strong> <code>train_best_of_n</code> in <code>core/ml_dispatch.py</code> runs N seeds, validates each on a held-out period, keeps the best Sharpe winner.</p>
-      <p><strong>Persistence:</strong> The winning model is serialised as <code>{model_name}.zip</code> via SB3's <code>model.save()</code> and reloaded for inference via <code>load_agent()</code>.</p>
+
+    <!-- Card 6: Combinatorial Optimization -->
+    <div class="card">
+      <div class="card-hdr" style="cursor:pointer" onclick="toggleLearnCard('comb-opt')">
+        <span class="card-title">Portfolio Optimization — OR-Tools CP-SAT</span>
+        <span id="learn-chevron-comb-opt">▶</span>
+      </div>
+      <div id="learn-body-comb-opt" class="card-body" style="display:none;font-size:13px;line-height:1.7;color:var(--t2)">
+        <p><strong>Method:</strong> Combinatorial Optimization — finds the best integer allocation from a finite set of possibilities using Google OR-Tools CP-SAT solver.</p>
+        <p><strong>Objective:</strong> Maximize &Sigma; w<sub>i</sub> &times; Sharpe<sub>i</sub> &mdash; weighted portfolio Sharpe ratio.</p>
+        <p><strong>Variables:</strong> w<sub>i</sub> &isin; {5 &hellip; 60} &mdash; integer allocation % per instrument (N &le; 7).</p>
+        <p><strong>Constraints:</strong> &Sigma;w<sub>i</sub> = 100 (budget), Sharpe &ge; 1.0, |MDD| &le; 10%, diversification bounds [5%, 60%].</p>
+        <p><strong>Inputs:</strong> <code>backtest_sharpe</code> and <code>backtest_mdd_pct</code> from training_history.csv; proxy estimates for instruments without models.</p>
+        <p><strong>Speed:</strong> CP-SAT finds the proven-optimal solution in &lt; 10 ms for 7 instruments.</p>
+      </div>
     </div>
+
   </div>
 
   <!-- ════════ Investment Workflow & Agents ════════ -->
   <div class="card" style="margin-bottom:12px">
-    <div class="card-body">
-      <h2 style="font-family:var(--fs);font-size:22px;margin:0 0 10px;color:var(--text)">How Professional Investment Firms Invest</h2>
-      <p style="font-size:13px;color:var(--t2);line-height:1.8;margin-bottom:14px">
-        In a professionally run investment firm, highly sophisticated quantitative finance tools and Risk / Reward
-        processes are used by smart professionals. They use these to evaluate various investment opportunities,
-        calculate the Risk / Reward and, as appropriate, hedge them with appropriate derivatives product(s).
-        For the purpose of this project, we look at a specific workflow — shown below — which depicts a typical
-        set-up for such an investment firm.
-      </p>
+    <div class="card-hdr" style="cursor:pointer" onclick="toggleLearnCard('invest-workflow')">
+      <span class="card-title">How Professional Investment Firms Invest</span>
+      <span id="learn-chevron-invest-workflow">▶</span>
+    </div>
+    <div id="learn-body-invest-workflow" class="card-body" style="display:none">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
 
-      <div class="tbl-wrap" style="max-height:none;margin-bottom:16px">
-        <table>
-          <thead>
-            <tr><th>Step</th><th>Purpose / Role</th><th>Scope</th></tr>
-          </thead>
-          <tbody>
-            <tr><td><strong>Initiation</strong></td><td>Financial Goal</td><td>To define a clear, quantitative financial goal for a time period</td></tr>
-            <tr><td><strong>Research</strong></td><td>Research Analyst</td><td>Focus at macro-economic trends, Goods flow and Demand / Supply to arrive at growth projections</td></tr>
-            <tr><td><strong>Research</strong></td><td>Sentiment Analyst</td><td>Look at present market conditions, public news and investor sentiments</td></tr>
-            <tr><td><strong>Research</strong></td><td>Technical Analyst</td><td>Use of Technical Indicators such as Candlestick patterns, charts, MACD, RSI, Stochastic indicators</td></tr>
-            <tr><td><strong>Design</strong></td><td>Strategy Analyst</td><td>Decide on the strategy approach such as Value Investing (Buy cheap), Momentum Investing (Trade on strong upside / downside), Long Term Horizon (3 to 5 years)</td></tr>
-            <tr><td><strong>Evaluation</strong></td><td>Scenario Analyst</td><td>Evaluate the portfolio performance through various scenarios over a short-term horizon. Any expectations of maximum drawdown (MDD) on the portfolio can trigger derivatives trade</td></tr>
-            <tr><td><strong>Execution</strong></td><td>Execution Analyst</td><td>Take the appropriate investment and balance it with right derivatives trade</td></tr>
-            <tr><td><strong>Feedback</strong></td><td>Outcome Analyst</td><td>Build a Closed Loop system such that the result from each trade (profit / loss) is fed back to the initial phases. This then can be used to fine-tune the investment approach</td></tr>
-          </tbody>
-        </table>
+        <!-- Left 50%: Workflow table -->
+        <div class="tbl-wrap" style="max-height:none">
+          <table>
+            <thead>
+              <tr><th>Step</th><th>Purpose / Role</th><th>Scope</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Initiation</strong></td><td>Financial Goal</td><td>To define a clear, quantitative financial goal for a time period</td></tr>
+              <tr><td><strong>Research</strong></td><td>Research Analyst</td><td>Focus at macro-economic trends, Goods flow and Demand / Supply to arrive at growth projections</td></tr>
+              <tr><td><strong>Research</strong></td><td>Sentiment Analyst</td><td>Look at present market conditions, public news and investor sentiments</td></tr>
+              <tr><td><strong>Research</strong></td><td>Technical Analyst</td><td>Use of Technical Indicators such as Candlestick patterns, charts, MACD, RSI, Stochastic indicators</td></tr>
+              <tr><td><strong>Design</strong></td><td>Strategy Analyst</td><td>Decide on the strategy approach such as Value Investing (Buy cheap), Momentum Investing (Trade on strong upside / downside), Long Term Horizon (3 to 5 years)</td></tr>
+              <tr><td><strong>Evaluation</strong></td><td>Scenario Analyst</td><td>Evaluate the portfolio performance through various scenarios over a short-term horizon. Any expectations of maximum drawdown (MDD) on the portfolio can trigger derivatives trade</td></tr>
+              <tr><td><strong>Execution</strong></td><td>Execution Analyst</td><td>Take the appropriate investment and balance it with right derivatives trade</td></tr>
+              <tr><td><strong>Feedback</strong></td><td>Outcome Analyst</td><td>Build a Closed Loop system such that the result from each trade (profit / loss) is fed back to the initial phases. This then can be used to fine-tune the investment approach</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Right 50%: Context text -->
+        <div style="font-size:13px;color:var(--t2);line-height:1.8">
+          <p style="margin-bottom:12px">
+            In a professionally run investment firm, highly sophisticated quantitative finance tools and Risk / Reward
+            processes are used by smart professionals. They use these to evaluate various investment opportunities,
+            calculate the Risk / Reward and, as appropriate, hedge them with appropriate derivatives product(s).
+          </p>
+          <p style="margin-bottom:12px">
+            As shown, there are a few activities, and a great deal of data processing is required before taking any
+            trades. But such knowledge and especially data processing expertise is not available with a retail trader.
+            Unhedged exposure during events that go against trader views can lead to a significant impact to the portfolio
+            value. They are thus at a very significant disadvantage. This can be attempted to solve using a data Science
+            approach and an Agentic AI framework.
+          </p>
+          <p style="margin-bottom:12px">
+            By applying <strong>data science methods</strong>, the time-series market data can be transformed into actionable
+            intelligence, achieving both stable performance and risk control. With <strong>Agentic AI</strong>, a certain
+            Risk/Reward policy can be set against which AI agents can validate the trades / portfolio and provide a Risk
+            Informed view. These two elements become the core of the proposed
+            <strong>Risk Informed Investment Approach (RIIA)</strong>. With rich time-series data availability and applying
+            data science concepts, machine learning models can be built to do several key tasks, namely:
+          </p>
+          <ul style="margin:0 0 4px 18px">
+            <li>Interpreting market volatility conditions using hybrid time-series and ML techniques.</li>
+            <li>Modelling risk exposures through dynamic simulations.</li>
+            <li>Identifying flow patterns that limits excessive leverage buildup.</li>
+            <li>Optimizing trade sizing and execution under capital and margin constraints.</li>
+          </ul>
+        </div>
+
       </div>
-
-      <p style="font-size:13px;color:var(--t2);line-height:1.8;margin-bottom:12px">
-        As shown above, there are a few activities, and a great deal of data processing is required before taking any
-        trades. But such knowledge and especially data processing expertise is not available with a retail trader.
-        Unhedged exposure during events that go against trader views can lead to a significant impact to the portfolio
-        value. They are thus at a very significant disadvantage. This can be attempted to solve using a data Science
-        approach and an Agentic AI framework.
-      </p>
-      <p style="font-size:13px;color:var(--t2);line-height:1.8;margin-bottom:12px">
-        By applying <strong>data science methods</strong>, the time-series market data can be transformed into actionable
-        intelligence, achieving both stable performance and risk control. With <strong>Agentic AI</strong>, a certain
-        Risk/Reward policy can be set against which AI agents can validate the trades / portfolio and provide a Risk
-        Informed view. These two elements become the core of the proposed
-        <strong>Risk Informed Investment Approach (RIIA)</strong>. With rich time-series data availability and applying
-        data science concepts, machine learning models can be built to do several key tasks, namely:
-      </p>
-      <ul style="font-size:13px;color:var(--t2);line-height:1.8;margin:0 0 4px 18px">
-        <li>Interpreting market volatility conditions using hybrid time-series and ML techniques.</li>
-        <li>Modelling risk exposures through dynamic simulations.</li>
-        <li>Identifying flow patterns that limits excessive leverage buildup.</li>
-        <li>Optimizing trade sizing and execution under capital and margin constraints.</li>
-      </ul>
     </div>
   </div>
 
@@ -1349,6 +1812,7 @@ tr:hover td{background:var(--surface2);}
       <div class="chart-wrap"><div class="chart-col-label">Linked Analytics</div><div class="chart-title">Win Rate by Round</div><div class="chart-box" style="height:240px"><canvas id="aw-a8-c2"></canvas></div></div>
     </div>
   </div>
+
 
 </section>
 
@@ -1479,6 +1943,21 @@ tr:hover td{background:var(--surface2);}
       <span class="card-sub">Outcome Match · Avg RL Reward · Data Coverage · Invocations (30d)</span>
     </div>
     <div class="agp-sc-grid" id="agent-perf-scorecards">
+      <div class="empty">Loading…</div>
+    </div>
+  </div>
+
+  <!-- RL Diagnostic Scorecards (Feature 32, Phase 3.6) — per-instrument 10-parameter
+       scorecard (5 Functional + 5 Technical) with pass/warn/fail colour coding and
+       rule-based diagnostic insights. Populated once a Phase 3.6 training run has
+       persisted a scorecard JSON artifact for that instrument. -->
+  <div class="card">
+    <div class="card-hdr">
+      <span class="card-title">RL Diagnostic Scorecards</span>
+      <span class="card-sub">Per-instrument · Sharpe · Max Drawdown · Win Rate · Baseline Relative · Action Entropy · Train-Test Gap</span>
+      <button class="btn btn-ghost btn-sm" onclick="loadRLScorecards()">↺ Refresh</button>
+    </div>
+    <div class="agp-sc-grid" id="rl-scorecard-grid">
       <div class="empty">Loading…</div>
     </div>
   </div>
@@ -1767,7 +2246,7 @@ tr:hover td{background:var(--surface2);}
     <!-- Ranked draft list -->
     <div class="card" style="padding:0;overflow:hidden">
       <div style="padding:12px 14px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center">
-        <span id="pb-draft-title" style="font-weight:700;font-size:14px">Recommended</span>
+        <span id="pb-draft-title" style="font-weight:700;font-size:14px">Recommended</span><span id="pb-draft-mode-badge" class="badge badge-sm ms-2" style="display:none;font-size:10px;padding:2px 6px;border-radius:4px;font-weight:600;margin-left:8px"></span>
         <span style="font-size:11px;color:var(--t2)">ranked by return</span>
       </div>
       <div id="pb-guided-draft" style="min-height:80px"></div>
@@ -1795,9 +2274,17 @@ tr:hover td{background:var(--surface2);}
           <span style="color:var(--t2)">Proj. return</span>
           <span id="pb-draft-proj-return" style="font-weight:700;font-family:'IBM Plex Mono',monospace">—</span>
         </div>
-        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:16px">
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px">
           <span style="color:var(--t2)">Risk level</span>
           <span id="pb-draft-risk">—</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px">
+          <span style="color:var(--t2)">Sharpe ratio</span>
+          <span id="pb-draft-sharpe" style="font-weight:700;font-family:'IBM Plex Mono',monospace">—</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:16px">
+          <span style="color:var(--t2)">Max drawdown</span>
+          <span id="pb-draft-mdd" style="font-weight:700;font-family:'IBM Plex Mono',monospace">—</span>
         </div>
         <button id="pb-draft-build-btn" onclick="pbBuildFromDraft()"
                 style="width:100%;padding:9px;border:none;border-radius:6px;background:#BE185D;color:#fff;font-size:13px;font-weight:700;cursor:pointer">
@@ -1862,5 +2349,6 @@ tr:hover td{background:var(--surface2);}
     <img id="chart-modal-img" style="width:100%;max-height:88vh;display:block;border-radius:4px;object-fit:contain;" />
   </div>
 </div>
+<script>fetch('/health').then(r=>r.json()).then(d=>{document.querySelectorAll('.app-ver').forEach(e=>e.textContent='v'+d.version)}).catch(()=>{})</script>
 </body>
 </html>

@@ -48,8 +48,10 @@ WORKDIR /app
 # Copy only the pre-built venv from the builder stage
 COPY --from=builder /app/venv /app/venv
 
-# Copy application source, config, and pre-built embed model
+# Copy application source, config, gateway service, and pre-built embed model
+COPY VERSION /app/VERSION
 COPY src/ /app/src/
+COPY kite_gateway/ /app/kite_gateway/
 COPY config/ /app/config/
 COPY --from=builder /app/models /app/models
 COPY alembic/ /app/alembic/
@@ -60,9 +62,10 @@ COPY dashboard/ /app/dashboard/
 COPY mobileapp/ /app/mobileapp/
 COPY ops/ /app/ops/
 COPY test-results/ /app/test-results/
+COPY groma/ /app/groma/
 
 ENV PATH="/app/venv/bin:$PATH"
-ENV PYTHONPATH="/app/src"
+ENV PYTHONPATH="/app/src:/app"
 
 # Run as a non-root user
 RUN useradd --uid 1000 --no-create-home --shell /sbin/nologin rita && \
@@ -71,4 +74,6 @@ USER rita
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "/app/venv/bin/alembic upgrade head && /app/venv/bin/uvicorn rita.main:app --host 0.0.0.0 --port 8000"]
+# F52 Phase 3: start kite_gateway (port 8002) alongside RITA
+# KITE_GATEWAY_KEY must be set in the container env (same secret for both processes)
+CMD ["sh", "-c", "/app/venv/bin/uvicorn kite_gateway.main:app --host 0.0.0.0 --port 8002 --log-level warning & /app/venv/bin/alembic upgrade head && /app/venv/bin/uvicorn rita.main:app --host 0.0.0.0 --port 8000"]

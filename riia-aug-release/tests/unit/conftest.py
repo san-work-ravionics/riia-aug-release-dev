@@ -93,3 +93,72 @@ def client(db_session):
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _mcp_call_log_to_temp_db(tmp_path_factory):
+    """F44 P1 review — the MCP call logger never writes into the real dev rita.db during tests.
+
+    The one exception to "no autouse fixtures" above: it only redirects
+    ``rita.core.mcp_logger`` (tool calls made by any test are logged to a throwaway SQLite DB)
+    and touches no DI override, so it cannot interfere with other tests.
+    """
+    from rita.core import mcp_logger
+
+    engine = create_engine(
+        f"sqlite:///{tmp_path_factory.mktemp('mcp_log') / 'mcp_calls.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(engine)
+    mcp_logger.set_session_factory(sessionmaker(bind=engine))
+    try:
+        yield
+    finally:
+        mcp_logger.set_session_factory(None)
+        engine.dispose()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _man_event_capture_isolated(tmp_path_factory):
+    """F47 P1 — the Kite event capture that PUT /man-closed-legs schedules never reaches the real
+    Kite API or the real dev rita.db during tests.
+
+    Same kind of exception to "no autouse fixtures" as the MCP logger one above: it only redirects
+    ``rita.services.man_event_capture`` (its own session factory -> a throwaway SQLite DB; its Kite
+    client -> an unconfigured one, so every call returns ``not_configured`` with no network) and
+    touches no DI override.
+    """
+    from rita.repositories.kite_session_file import KiteSessionFileRepo
+    from rita.services import man_event_capture
+    from rita.services.kite_client import KiteClient
+
+    tmp = tmp_path_factory.mktemp("man_events")
+    engine = create_engine(f"sqlite:///{tmp / 'man_events.db'}",
+                           connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    man_event_capture.set_session_factory(sessionmaker(bind=engine))
+    man_event_capture.set_client_factory(
+        lambda: KiteClient(lambda: None, KiteSessionFileRepo(tmp / "no_session.json")))
+    man_event_capture.reset_bundle_cache()
+    try:
+        yield
+    finally:
+        man_event_capture.set_session_factory(None)
+        man_event_capture.set_client_factory(None)
+        man_event_capture.reset_bundle_cache()
+        engine.dispose()
+
+
+@pytest.fixture(scope="function")
+def api_user():
+    """Generic authenticated user mock for endpoint tests.
+
+    Returns a MagicMock user with a stable ``id``.  Tests that need this
+    fixture manage their own ``get_current_user`` override and clean it up
+    in a try/finally block; this fixture only provides the user object.
+    """
+    from unittest.mock import MagicMock
+
+    u = MagicMock()
+    u.id = "u-test"
+    return u

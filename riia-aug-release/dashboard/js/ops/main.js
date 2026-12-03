@@ -4,6 +4,7 @@ import { loadOverview } from './overview.js';
 import { loadMonitoring } from './monitoring.js';
 import { loadDeploy } from './deploy.js';
 import { loadObservability } from './observability.js';
+import { loadArchitecture, selectArchContainer } from './architecture.js';
 import { loadChat } from './chat.js';
 import { loadDailyOps, triggerSnapshot, loadInstruments, toggleInstrument, saveInstruments, searchInstrument, onboardInstrument } from './daily-ops.js';
 import { loadRisk } from './risk.js';
@@ -18,6 +19,7 @@ import { loadFunctionalKPIs } from './functional-kpis.js';
 import { loadUtilities, runGoal, runMarket, runStrategy, runFullPipeline, doReset } from './utils.js';
 import { loadApiMetrics, filterApiMetrics } from './api-metrics.js';
 import { initI18n, setLanguage, applyTranslations } from '../shared/i18n.js';
+import { ensureDevToken } from '../shared/dev-auth.js';
 
 // ── Populate section loader registry ─────────────────────────────────────────
 sectionLoaders['overview']             = loadOverview;
@@ -30,6 +32,7 @@ sectionLoaders['risk']                 = () => { loadRisk(); loadDailyOps(); loa
 sectionLoaders['users']                = loadUsers;
 sectionLoaders['agent-builds']         = loadAgentBuilds;
 sectionLoaders['game-compliance']      = loadGameCompliance;
+sectionLoaders['architecture']         = loadArchitecture;
 
 // ── Window bindings for inline onclick= attributes ────────────────────────────
 window.nav                    = nav;
@@ -56,10 +59,12 @@ window.runFullPipeline        = runFullPipeline;
 window.doReset                = doReset;
 window.filterApiMetrics       = filterApiMetrics;
 window.setLanguage            = setLanguage;
+window.selectArchContainer    = selectArchContainer;
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
 initI18n(); applyTranslations();
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+  await ensureDevToken();  // localhost: mint the dev token before the first call (production: ops.html login gate)
   loadOverview();
   loadMonitoring();
   loadAlerts();

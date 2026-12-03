@@ -30,6 +30,7 @@ from rita.core.performance import (
     simulate_stress_scenarios,
 )
 from rita.schemas.geography import GeographyOverviewResponse, GeoInstrument, GeoRegion
+from rita.core.geography import country_to_region
 from rita.core.investment_horizons import INVESTMENT_HORIZONS as _INVESTMENT_HORIZONS
 from rita.schemas.strategy_comparison import (
     StrategyComparisonResponse,
@@ -39,6 +40,14 @@ from rita.schemas.strategy_comparison import (
 from rita.repositories.agent_performance import AgentPerformanceRepository
 from rita.schemas.agent_performance import AgentKpi, AgentPerformanceSummaryResponse
 from rita.core.classifier import CANONICAL_AGENTS
+from rita.core.rl_diagnostics import generate_insights
+from rita.schemas.rl_scorecard import InstrumentScorecard, RLScorecardResponse
+from rita.core.instrument_config import list_instrument_ids
+from rita.core.training_tracker import load_latest_round
+from rita.schemas.model_eval_summary import (
+    ModelEvalSummaryResponse,
+    ModelEvalSummaryRow,
+)
 
 log = structlog.get_logger()
 
@@ -1139,9 +1148,7 @@ def _risk_score_from_vol(annualized_vol_pct: float) -> int:
         return 4
     return 5
 
-_EU_COUNTRY_CODES = frozenset({"NL", "DE", "FR", "GB", "BE", "CH", "SE", "ES", "IT", "AT", "FI", "DK", "IE", "PL", "PT"})
-_EU_COUNTRY_NAMES = frozenset({"netherlands", "germany", "france", "united kingdom", "belgium", "switzerland", "sweden", "spain", "italy", "austria", "finland", "denmark", "ireland", "poland", "portugal"})
-
+# Country → bucket rule lives in rita.core.geography (shared with the portfolio location rule)
 _REGION_FLAGS = {
     "US":    "\U0001f1fa\U0001f1f8",
     "EU":    "\U0001f1ea\U0001f1fa",
@@ -1151,21 +1158,8 @@ _REGION_FLAGS = {
 
 
 def _country_to_region(country_code: str) -> str:
-    """Map a country_code string to a geography bucket.
-
-    Accepts both ISO-2 codes ('US', 'IN') and full names ('United States',
-    'India') because yfinance returns full names which get stored as-is.
-    """
-    raw = (country_code or "").strip()
-    cc = raw.upper()
-    name = raw.lower()
-    if cc in ("IN",) or name == "india":
-        return "India"
-    if cc in ("US", "USA") or name in ("united states", "united states of america"):
-        return "US"
-    if cc in _EU_COUNTRY_CODES or name in _EU_COUNTRY_NAMES:
-        return "EU"
-    return "Other"
+    """Map a country_code string to a geography bucket (see ``rita.core.geography``)."""
+    return country_to_region(country_code)
 
 
 @router.get(
@@ -1185,6 +1179,8 @@ def geography_overview(db: Session = Depends(get_db)) -> GeographyOverviewRespon
 
     # Build a lookup: instrument_id (upper) → (close, daily_return_pct, return_1y_pct, risk_score)
     price_map: dict[str, tuple[Optional[float], Optional[float], Optional[float], Optional[int]]] = {}
+    # F45: true 5-trading-day and 21-trading-day returns (Jarvis weekly / monthly panels)
+    short_returns: dict[str, tuple[Optional[float], Optional[float]]] = {}
 
     t0 = time.monotonic()
     try:
@@ -1216,6 +1212,14 @@ def geography_overview(db: Session = Depends(get_db)) -> GeographyOverviewRespon
                     daily_return_pct = None
             else:
                 daily_return_pct = None
+
+            def _n_day_return(n: int) -> Optional[float]:
+                if close is None or len(recs_sorted) <= n:
+                    return None
+                base = recs_sorted[-1 - n].close
+                return round((close / float(base) - 1) * 100, 4) if base else None
+
+            short_returns[inst_id] = (_n_day_return(5), _n_day_return(21))
 
             # 1Y return: compare latest close with close ~252 trading days ago (C2)
             return_1y_pct: Optional[float] = None
@@ -1320,6 +1324,7 @@ def geography_overview(db: Session = Depends(get_db)) -> GeographyOverviewRespon
             close, daily_return_pct, return_1y_pct, return_5y_pct, return_15y_pct, risk_score, horizons = price_map.get(
                 inst_id, (None, None, None, None, None, None, [])
             )
+            ret_1w, ret_1m = short_returns.get(inst_id, (None, None))
             geo_instruments.append(
                 GeoInstrument(
                     id=inst_id,
@@ -1328,12 +1333,15 @@ def geography_overview(db: Session = Depends(get_db)) -> GeographyOverviewRespon
                     close=close,
                     daily_return_pct=daily_return_pct,
                     signal=_signal(daily_return_pct),
+                    return_1w_pct=ret_1w,
+                    return_1m_pct=ret_1m,
                     return_1y_pct=return_1y_pct,
                     return_5y_pct=return_5y_pct,
                     return_15y_pct=return_15y_pct,
                     risk_score=risk_score,
                     sector=_SECTOR_MAP.get(inst_id),
                     horizons=horizons,
+                    currency=(inst.currency or None) if isinstance(getattr(inst, "currency", None), str) else None,
                 )
             )
         regions.append(
@@ -1359,12 +1367,15 @@ def geography_overview(db: Session = Depends(get_db)) -> GeographyOverviewRespon
 # ── GET /api/v1/experience/rita/backtest-daily ────────────────────────────────
 
 @router.get("/experience/rita/backtest-daily", summary="Daily backtest results (experience tier)")
-def experience_backtest_daily(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+def experience_backtest_daily(
+    instrument: str | None = Query(None, description="Instrument id; defaults to the active instrument"),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
     """Experience-tier alias of /backtest-daily. Read-only, no db.commit()."""
     _start = time.monotonic()
     sources: dict[str, Any] = {}
 
-    active_id = _get_active_instrument_id(db)
+    active_id = instrument.upper() if instrument else _get_active_instrument_id(db)
 
     t0 = time.monotonic()
     try:
@@ -1447,6 +1458,123 @@ def experience_backtest_daily(db: Session = Depends(get_db)) -> list[dict[str, A
         sources=sources,
     )
     return response
+
+
+# ── GET /api/v1/experience/rita/model-eval-summary ────────────────────────────
+
+def _mes_float(row: dict[str, Any], key: str) -> float | None:
+    """Coerce a training-history cell to float; NaN/missing/malformed → None."""
+    val = row.get(key)
+    if val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return None if _math.isnan(f) else f
+
+
+def _mes_int(row: dict[str, Any], key: str) -> int | None:
+    f = _mes_float(row, key)
+    return int(f) if f is not None else None
+
+
+def _mes_data_stats(instrument: str) -> tuple[int | None, str | None]:
+    """Row count and last date from the instrument's OHLCV CSV (lightweight)."""
+    try:
+        from rita.core.data_understanding import find_instrument_csv
+        csv_path = find_instrument_csv(instrument)
+        with open(csv_path) as fh:
+            lines = fh.readlines()
+        n_rows = max(0, len(lines) - 1)  # subtract header
+        if n_rows == 0:
+            return 0, None
+        last_line = lines[-1].strip()
+        last_date = last_line.split(",")[0] if last_line else None
+        return n_rows, last_date
+    except Exception:
+        return None, None
+
+
+@router.get(
+    "/experience/rita/model-eval-summary",
+    summary="Per-instrument model evaluation summary (latest training round)",
+    response_model=ModelEvalSummaryResponse,
+)
+def experience_model_eval_summary() -> ModelEvalSummaryResponse:
+    """Latest training-round metrics for every configured instrument (F34 P2.5).
+
+    Read-only composition over core helpers (ADR-002 — no file I/O here):
+    ``list_instrument_ids()`` (config/instruments/*.yaml) ×
+    ``load_latest_round()`` (models/<INST>/training_history.csv).
+    Gate computed server-side; rows sorted backtest_sharpe desc, nulls last.
+    """
+    _start = time.monotonic()
+    rows: list[ModelEvalSummaryRow] = []
+
+    for inst in list_instrument_ids():
+        try:
+            latest = load_latest_round(inst)
+        except Exception as exc:  # noqa: BLE001 — one bad CSV must not 500 the table
+            log.warning("model_eval_summary.load_failed", instrument=inst, error=str(exc))
+            latest = None
+
+        data_rows, last_data_refresh = _mes_data_stats(inst)
+
+        if latest is None:
+            rows.append(ModelEvalSummaryRow(
+                instrument=inst,
+                data_rows=data_rows,
+                last_data_refresh=last_data_refresh,
+            ))
+            continue
+
+        backtest_sharpe  = _mes_float(latest, "backtest_sharpe")
+        backtest_mdd_pct = _mes_float(latest, "backtest_mdd_pct")
+        if backtest_sharpe is None or backtest_mdd_pct is None:
+            gate_pass: bool | None = None
+        else:
+            gate_pass = backtest_sharpe >= 1.0 and abs(backtest_mdd_pct) <= 10.0
+
+        source = latest.get("source")
+        rows.append(ModelEvalSummaryRow(
+            instrument=inst,
+            last_trained=str(latest["timestamp"]) if latest.get("timestamp") is not None else None,
+            timesteps=_mes_int(latest, "timesteps"),
+            val_sharpe=_mes_float(latest, "val_sharpe"),
+            val_mdd_pct=_mes_float(latest, "val_mdd_pct"),
+            val_cagr_pct=_mes_float(latest, "val_cagr_pct"),
+            backtest_sharpe=backtest_sharpe,
+            backtest_mdd_pct=backtest_mdd_pct,
+            backtest_return_pct=_mes_float(latest, "backtest_return_pct"),
+            trade_count=_mes_int(latest, "backtest_trade_count"),
+            gate_pass=gate_pass,
+            source=str(source) if source is not None else None,
+            round=_mes_int(latest, "round"),
+            has_history=True,
+            data_rows=data_rows,
+            last_data_refresh=last_data_refresh,
+        ))
+
+    # Sort: backtest_sharpe desc; null-sharpe rows last, alphabetical among themselves.
+    rows.sort(key=lambda r: (
+        r.backtest_sharpe is None,
+        -(r.backtest_sharpe if r.backtest_sharpe is not None else 0.0),
+        r.instrument,
+    ))
+
+    log_event(
+        log, "info", "experience.compose",
+        handler="experience_model_eval_summary",
+        duration_ms=int((time.monotonic() - _start) * 1000),
+        overall_status="ok" if any(r.has_history for r in rows) else "empty",
+        response_keys=["rows"],
+        sources={"training_history_csv": {
+            "status": "ok",
+            "record_count": sum(1 for r in rows if r.has_history),
+        }},
+    )
+    return ModelEvalSummaryResponse(rows=rows)
 
 
 # ── GET /api/v1/experience/rita/risk-timeline ─────────────────────────────────
@@ -2090,6 +2218,110 @@ def agent_performance(db: Session = Depends(get_db)) -> AgentPerformanceSummaryR
     return AgentPerformanceSummaryResponse(agents=agents)
 
 
+# ── GET /api/v1/experience/rita/agent-performance/scorecards ──────────────────
+# Feature 32, Phase 3.6 — 10-parameter RL diagnostic scorecard per instrument.
+
+_SEVERITY_ORDER = {"fail": 0, "warn": 1, "info": 2, "pass": 3}
+
+
+def _load_rl_scorecards() -> list[dict]:
+    """Read the most recent persisted scorecard JSON per instrument.
+
+    Scorecards are written by the training pipeline (``rl_scorecard.save_scorecard``)
+    to ``rita_output/models_v2/{instrument}/scorecard_{run_id}_{timestamp}.json`` —
+    a training artifact, same pattern as the model .zip files. This route only
+    READS those files (ADR-002: Experience tier is read-only composition; the
+    scorecard is computed once, at training time, in core — never inline here).
+    Best-effort: any glob/parse failure is swallowed per-file so one bad file
+    can't blank out the whole response.
+    """
+    import glob
+    import json
+    from pathlib import Path
+
+    from rita.config import get_settings
+    model_path = Path(get_settings().model.path)
+    pattern = str(model_path / "**" / "scorecard_*.json")
+
+    by_instrument: dict[str, tuple[str, dict]] = {}
+    for fp in sorted(glob.glob(pattern, recursive=True)):
+        try:
+            data = json.loads(Path(fp).read_text())
+        except Exception:
+            continue
+        instrument = data.get("instrument")
+        if not instrument:
+            continue
+        # Filenames sort lexicographically by timestamp (scorecard_{run_id}_{ts}.json,
+        # ts = ISO-like YYYYMMDDTHHMMSSZ) — the last one wins as "most recent".
+        by_instrument[instrument] = (fp, data)
+
+    return [data for _fp, data in by_instrument.values()]
+
+
+@router.get(
+    "/experience/rita/agent-performance/scorecards",
+    summary="10-parameter RL diagnostic scorecard per instrument (Phase 3.6)",
+    response_model=RLScorecardResponse,
+)
+def agent_performance_scorecards() -> RLScorecardResponse:
+    """Read-only per-instrument RL diagnostic scorecard (Feature 32, Phase 3.6).
+
+    Surfaces the 10-parameter scorecard (F1-F5 functional + T1-T5 technical)
+    computed after each V2 training run, plus rule-based diagnostic insights
+    (``rl_diagnostics.generate_insights``) and a collapsed ``overall_status``
+    (pass/warn/fail = worst insight severity) for the dashboard's colour badge.
+    Returns an empty list (never an error) when no instrument has a persisted
+    scorecard yet — a fresh deployment before any Phase 3.6 training run.
+    """
+    _start = time.monotonic()
+    status = "ok"
+    try:
+        raw_scorecards = _load_rl_scorecards()
+    except Exception as exc:
+        raw_scorecards = []
+        status = "error"
+        log.error("agent_performance_scorecards.failed", error=str(exc), exc_info=True)
+
+    scorecards: list[InstrumentScorecard] = []
+    for raw in raw_scorecards:
+        try:
+            insights = generate_insights(raw)
+        except Exception as exc:
+            log.warning("agent_performance_scorecards.insights_failed",
+                        instrument=raw.get("instrument"), error=str(exc))
+            insights = []
+
+        worst = min(
+            (i["severity"] for i in insights),
+            key=lambda s: _SEVERITY_ORDER.get(s, 99),
+            default="pass",
+        )
+        overall = "pass" if worst in ("pass", "info") else worst
+
+        scorecards.append(InstrumentScorecard(
+            instrument=raw.get("instrument", "UNKNOWN"),
+            run_id=raw.get("run_id", ""),
+            config_source=raw.get("config_source", "default"),
+            regime_window=raw.get("regime_window", 20),
+            generated_at=raw.get("generated_at", ""),
+            functional=raw.get("functional", {}),
+            technical=raw.get("technical", {}),
+            insights=insights,
+            overall_status=overall,
+        ))
+
+    log_event(
+        log, "info", "experience.compose",
+        handler="agent_performance_scorecards",
+        duration_ms=int((time.monotonic() - _start) * 1000),
+        overall_status=status,
+        response_keys=["scorecards"],
+        sources={"rl_scorecards": {"status": status, "record_count": len(scorecards)}},
+    )
+    return RLScorecardResponse(scorecards=scorecards)
+
+
 # ── GET /api/v1/experience/rita/agent-performance-timeline ────────────────────
 
 @router.get(
@@ -2125,3 +2357,825 @@ def agent_performance_timeline(
     result = performance_timeline(db, start, end, bucket_days)
     result["from"], result["to"] = from_, to
     return result
+
+
+# ── GET /api/v1/experience/rita/asta-signals ──────────────────────────────────
+
+@router.get("/experience/rita/asta-signals", summary="ASTA signal analysis data")
+def asta_signals(
+    instrument: str = "NIFTY",
+    periods: int = 500,
+) -> dict[str, Any]:
+    """Return ASTA labeled signal data for the Signals page.
+
+    Reads the pre-computed ``asta_labeled_dataset.csv`` and returns a summary
+    plus per-day rows for charting.  Experience tier — read-only, no DB writes.
+    """
+    import numpy as np
+    import pandas as pd
+    from pathlib import Path
+    from rita.config import get_settings as _gs
+
+    _settings = _gs()
+    inst = instrument.upper()
+    csv_path = Path(_settings.data.input_dir) / inst / "asta_labeled_dataset.csv"
+
+    if not csv_path.exists():
+        try:
+            from rita.core.data_loader import load_instrument_data
+            from rita.core.asta_indicators import compute_asta_indicators
+            from rita.core.asta_labeler import label_asta_signals
+            raw_df = load_instrument_data(inst)
+            gen_df = compute_asta_indicators(raw_df)
+            gen_df = label_asta_signals(gen_df)
+            csv_path.parent.mkdir(parents=True, exist_ok=True)
+            gen_df.to_csv(str(csv_path))
+        except Exception:
+            return {"error": "dataset_not_found", "instrument": inst, "summary": {}, "rows": []}
+
+    df = pd.read_csv(str(csv_path), index_col=0, parse_dates=True)
+
+    total = len(df)
+    buy_count = int((df["asta_signal"] == "BUY").sum())
+    sell_count = int((df["asta_signal"] == "SELL").sum())
+    hold_count = int((df["asta_signal"] == "HOLD").sum())
+    active = df[df["asta_signal"] != "HOLD"]
+
+    setup_breakdown = {}
+    if len(active) > 0:
+        for setup_name, grp in active.groupby("asta_setup"):
+            setup_breakdown[setup_name] = {
+                "buy": int((grp["asta_signal"] == "BUY").sum()),
+                "sell": int((grp["asta_signal"] == "SELL").sum()),
+                "total": len(grp),
+            }
+
+    conf_stats = {}
+    if len(active) > 0:
+        conf = active["asta_confidence"]
+        conf_stats = {
+            "mean": round(float(conf.mean()), 3),
+            "median": round(float(conf.median()), 3),
+            "min": round(float(conf.min()), 3),
+            "max": round(float(conf.max()), 3),
+        }
+
+    # ── Forward simulation: did price hit target or stop loss first? ──
+    MAX_HOLD = 20
+    highs = df["High"].values
+    lows = df["Low"].values
+    n = len(df)
+
+    outcomes = [""] * n       # "target", "stopped", "open", or ""
+    realized_pts = [0.0] * n  # actual points captured (positive or negative)
+
+    signal_indices = df.index[df["asta_signal"] != "HOLD"]
+    for idx in signal_indices:
+        pos = df.index.get_loc(idx)
+        sig = df.at[idx, "asta_signal"]
+        sl = float(df.at[idx, "asta_stop_loss"])
+        tgt = float(df.at[idx, "asta_target"])
+        close = float(df.at[idx, "Close"])
+
+        if np.isnan(sl) or np.isnan(tgt) or np.isnan(close) or sl == 0 or tgt == 0:
+            outcomes[pos] = "open"
+            continue
+
+        outcome = "open"
+        pts = 0.0
+        for j in range(pos + 1, min(pos + 1 + MAX_HOLD, n)):
+            if sig == "BUY":
+                if lows[j] <= sl:
+                    outcome = "stopped"
+                    pts = sl - close
+                    break
+                if highs[j] >= tgt:
+                    outcome = "target"
+                    pts = tgt - close
+                    break
+            else:
+                if highs[j] >= sl:
+                    outcome = "stopped"
+                    pts = close - sl
+                    break
+                if lows[j] <= tgt:
+                    outcome = "target"
+                    pts = close - tgt
+                    break
+
+        outcomes[pos] = outcome
+        realized_pts[pos] = round(pts, 2)
+
+    df["_outcome"] = outcomes
+    df["_realized_pts"] = realized_pts
+
+    # ── Aggregate points stats ──
+    sig_mask = df["asta_signal"] != "HOLD"
+    buy_mask = df["asta_signal"] == "BUY"
+    sell_mask = df["asta_signal"] == "SELL"
+
+    buy_target_pts = float(df.loc[buy_mask & (df["_outcome"] == "target"), "_realized_pts"].sum())
+    buy_stopped_pts = float(df.loc[buy_mask & (df["_outcome"] == "stopped"), "_realized_pts"].sum())
+    sell_target_pts = float(df.loc[sell_mask & (df["_outcome"] == "target"), "_realized_pts"].sum())
+    sell_stopped_pts = float(df.loc[sell_mask & (df["_outcome"] == "stopped"), "_realized_pts"].sum())
+
+    points_stats = {
+        "buy_pts": round(buy_target_pts + buy_stopped_pts, 1),
+        "buy_target_pts": round(buy_target_pts, 1),
+        "buy_stopped_pts": round(buy_stopped_pts, 1),
+        "buy_target_count": int((buy_mask & (df["_outcome"] == "target")).sum()),
+        "buy_stopped_count": int((buy_mask & (df["_outcome"] == "stopped")).sum()),
+        "buy_open_count": int((buy_mask & (df["_outcome"] == "open")).sum()),
+        "sell_pts": round(sell_target_pts + sell_stopped_pts, 1),
+        "sell_target_pts": round(sell_target_pts, 1),
+        "sell_stopped_pts": round(sell_stopped_pts, 1),
+        "sell_target_count": int((sell_mask & (df["_outcome"] == "target")).sum()),
+        "sell_stopped_count": int((sell_mask & (df["_outcome"] == "stopped")).sum()),
+        "sell_open_count": int((sell_mask & (df["_outcome"] == "open")).sum()),
+        "total_pts": round(buy_target_pts + buy_stopped_pts + sell_target_pts + sell_stopped_pts, 1),
+        "win_rate_pct": round(
+            int((sig_mask & (df["_outcome"] == "target")).sum())
+            / max(int((sig_mask & (df["_outcome"] != "open")).sum()), 1) * 100, 1
+        ),
+        "hold_days": MAX_HOLD,
+    }
+
+    summary = {
+        "instrument": inst,
+        "total_rows": total,
+        "buy_count": buy_count,
+        "sell_count": sell_count,
+        "hold_count": hold_count,
+        "signal_rate_pct": round((buy_count + sell_count) / total * 100, 1) if total else 0,
+        "setup_breakdown": setup_breakdown,
+        "confidence_stats": conf_stats,
+        "points_stats": points_stats,
+        "date_range": {
+            "start": str(df.index.min().date()) if total else None,
+            "end": str(df.index.max().date()) if total else None,
+        },
+    }
+
+    def _v(val):
+        if val is None:
+            return None
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return None
+        return None if (pd.isna(f) or not np.isfinite(f)) else round(f, 4)
+
+    keep_cols = [
+        "Close", "High", "Low", "Open", "Volume",
+        "asta_signal", "asta_setup", "asta_confidence",
+        "asta_mandatory_met", "asta_mandatory_total",
+        "asta_optional_met", "asta_optional_total",
+        "asta_stop_loss", "asta_target",
+        "_outcome", "_realized_pts",
+        "rsi_14", "stoch_k", "stoch_d", "macd_hist",
+        "bb_upper", "bb_lower", "bb_squeeze",
+        "tide_macd_hist_uptick", "tide_macd_hist_downtick",
+        "wave_rsi_14",
+    ]
+    available = [c for c in keep_cols if c in df.columns]
+
+    tail = df.tail(periods) if periods > 0 else df
+    rows = []
+    for idx, row in tail.iterrows():
+        r: dict[str, Any] = {"date": str(idx.date())}
+        for col in available:
+            val = row.get(col)
+            if isinstance(val, str):
+                r[col] = val
+            elif isinstance(val, (bool, np.bool_)):
+                r[col] = bool(val)
+            else:
+                r[col] = _v(val)
+        rows.append(r)
+
+    return {"summary": summary, "rows": rows}
+
+
+# ── GET /api/v1/experience/rita/algos ─────────────────────────────────────────
+
+@router.get("/experience/rita/algos", summary="List non-deleted algorithms (Experience tier)")
+def list_algos_experience(db: Session = Depends(get_db)) -> list[dict]:
+    """Return all non-deleted registered algorithms.
+
+    Experience tier — read-only, no DB writes.
+    """
+    from rita.repositories.algo_repository import AlgoRepository
+    from rita.schemas.algo import AlgoOut
+
+    rows = AlgoRepository(db).get_all_active()
+    return [AlgoOut.model_validate(r).model_dump(mode="json") for r in rows]
+
+
+# ── GET /api/v1/experience/rita/algo-performance ───────────────────────────────
+
+@router.get("/experience/rita/algo-performance", summary="Algo performance dashboard (Experience tier)")
+def algo_performance(
+    algo_id: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return KPIs, equity curve, signal markers and recent signals for an algo.
+
+    For asta_setup algos: computed from the asta_labeled_dataset.csv filtered by setup_key.
+    For ddqn algos: derived from training_runs (backtest_return, backtest_mdd, backtest_trades).
+    Experience tier — read-only, no DB writes, no db.commit().
+    """
+    import math
+    import pandas as pd
+    from pathlib import Path
+    from fastapi import HTTPException
+
+    from rita.config import get_settings as _gs
+    from rita.repositories.algo_repository import AlgoRepository
+    from rita.schemas.algo import AlgoKpisOut, AlgoPerformanceOut
+
+    repo = AlgoRepository(db)
+    algo = repo.find_by_id(algo_id)
+    if algo is None:
+        raise HTTPException(status_code=404, detail=f"Algo '{algo_id}' not found")
+
+    if algo.algo_type == "asta_setup":
+        _settings = _gs()
+        inst = algo.instrument.upper()
+        csv_path = Path(_settings.data.input_dir) / inst / "asta_labeled_dataset.csv"
+        if not csv_path.exists():
+            raise HTTPException(status_code=404,
+                                detail=f"asta_labeled_dataset.csv not found for instrument {inst}")
+
+        df = pd.read_csv(str(csv_path), index_col=0, parse_dates=True)
+
+        # Filter to this setup
+        setup_df = df[df["asta_setup"] == algo.setup_key].copy()
+        if setup_df.empty:
+            kpis = AlgoKpisOut()
+            return AlgoPerformanceOut(kpis=kpis).model_dump(mode="json")
+
+        total_rows = len(df)
+        active_signals = len(setup_df)
+
+        # Forward simulation for outcomes (same logic as asta-signals endpoint)
+        MAX_HOLD = 20
+        highs = df["High"].values
+        lows = df["Low"].values
+        n = len(df)
+
+        outcomes_map: dict[int, str] = {}
+        pts_map: dict[int, float] = {}
+
+        for idx in setup_df.index:
+            pos = df.index.get_loc(idx)
+            sig = df.at[idx, "asta_signal"]
+            sl_val = df.at[idx, "asta_stop_loss"]
+            tgt_val = df.at[idx, "asta_target"]
+            close_val = df.at[idx, "Close"]
+
+            try:
+                sl = float(sl_val)
+                tgt = float(tgt_val)
+                close = float(close_val)
+            except (TypeError, ValueError):
+                outcomes_map[pos] = "open"
+                pts_map[pos] = 0.0
+                continue
+
+            if math.isnan(sl) or math.isnan(tgt) or math.isnan(close) or sl == 0 or tgt == 0:
+                outcomes_map[pos] = "open"
+                pts_map[pos] = 0.0
+                continue
+
+            outcome = "open"
+            pts = 0.0
+            for j in range(pos + 1, min(pos + 1 + MAX_HOLD, n)):
+                if sig == "BUY":
+                    if lows[j] <= sl:
+                        outcome = "stopped"
+                        pts = sl - close
+                        break
+                    if highs[j] >= tgt:
+                        outcome = "target"
+                        pts = tgt - close
+                        break
+                else:
+                    if highs[j] >= sl:
+                        outcome = "stopped"
+                        pts = close - sl
+                        break
+                    if lows[j] <= tgt:
+                        outcome = "target"
+                        pts = close - tgt
+                        break
+
+            outcomes_map[pos] = outcome
+            pts_map[pos] = round(pts, 2)
+
+        setup_df = setup_df.copy()
+        setup_df["_outcome"] = [outcomes_map.get(df.index.get_loc(i), "open") for i in setup_df.index]
+        setup_df["_pts"] = [pts_map.get(df.index.get_loc(i), 0.0) for i in setup_df.index]
+
+        resolved = setup_df[setup_df["_outcome"] != "open"]
+        target_hit = resolved[resolved["_outcome"] == "target"]
+        stopped_out = resolved[resolved["_outcome"] == "stopped"]
+
+        win_rate = (len(target_hit) / len(resolved) * 100) if len(resolved) > 0 else None
+        total_pts = float(resolved["_pts"].sum()) if len(resolved) > 0 else None
+        gross_win = float(target_hit["_pts"].sum()) if len(target_hit) > 0 else None
+        gross_loss = float(stopped_out["_pts"].sum()) if len(stopped_out) > 0 else None
+        profit_factor = None
+        if gross_win is not None and gross_loss is not None and abs(gross_loss) > 0:
+            profit_factor = gross_win / abs(gross_loss)
+        signal_rate = (active_signals / total_rows * 100) if total_rows > 0 else None
+        avg_confidence: float | None = None
+        if "asta_confidence" in setup_df.columns:
+            conf_vals = pd.to_numeric(setup_df["asta_confidence"], errors="coerce").dropna()
+            avg_confidence = float(conf_vals.mean()) if len(conf_vals) > 0 else None
+        avg_win = float(target_hit["_pts"].mean()) if len(target_hit) > 0 else None
+        avg_loss = float(stopped_out["_pts"].mean()) if len(stopped_out) > 0 else None
+
+        kpis = AlgoKpisOut(
+            win_rate=round(win_rate, 2) if win_rate is not None else None,
+            total_pts=round(total_pts, 2) if total_pts is not None else None,
+            profit_factor=round(profit_factor, 3) if profit_factor is not None else None,
+            signal_rate=round(signal_rate, 2) if signal_rate is not None else None,
+            avg_confidence=round(avg_confidence, 4) if avg_confidence is not None else None,
+            avg_win=round(avg_win, 2) if avg_win is not None else None,
+            avg_loss=round(avg_loss, 2) if avg_loss is not None else None,
+            num_trades=len(resolved) if len(resolved) > 0 else None,
+            num_targets=len(target_hit) if len(target_hit) > 0 else None,
+            num_stops=len(stopped_out) if len(stopped_out) > 0 else None,
+        )
+
+        # Equity curve: cumulative pts over resolved trades
+        equity_curve = []
+        cum = 0.0
+        for idx, row in resolved.iterrows():
+            cum += float(row["_pts"])
+            equity_curve.append({"date": str(idx.date()), "cumulative_pts": round(cum, 2)})
+
+        # Signal markers
+        signal_markers = []
+        for idx, row in setup_df.iterrows():
+            sig_val = str(row.get("asta_signal", "")) if row.get("asta_signal") else ""
+            conf_val = row.get("asta_confidence")
+            setup_val = str(row.get("asta_setup", "")) if row.get("asta_setup") else ""
+            close_v = row.get("Close")
+            try:
+                close_f = float(close_v) if close_v is not None else None
+            except (TypeError, ValueError):
+                close_f = None
+            try:
+                conf_f = float(conf_val) if conf_val is not None else None
+            except (TypeError, ValueError):
+                conf_f = None
+            signal_markers.append({
+                "date": str(idx.date()),
+                "signal": sig_val,
+                "close": close_f,
+                "setup": setup_val,
+                "confidence": round(conf_f, 4) if conf_f is not None else None,
+            })
+
+        # Recent signals (last 20)
+        recent_rows = []
+        for idx, row in setup_df.tail(20).iterrows():
+            sig_val = str(row.get("asta_signal", ""))
+            conf_val = row.get("asta_confidence")
+            try:
+                conf_f = round(float(conf_val), 4) if conf_val is not None else None
+            except (TypeError, ValueError):
+                conf_f = None
+            sl_v = row.get("asta_stop_loss")
+            tgt_v = row.get("asta_target")
+            close_v = row.get("Close")
+            outcome_v = row.get("_outcome", "open")
+            pts_v = row.get("_pts", 0.0)
+            try:
+                sl_f = round(float(sl_v), 2) if sl_v is not None else None
+            except (TypeError, ValueError):
+                sl_f = None
+            try:
+                tgt_f = round(float(tgt_v), 2) if tgt_v is not None else None
+            except (TypeError, ValueError):
+                tgt_f = None
+            try:
+                close_f = round(float(close_v), 2) if close_v is not None else None
+            except (TypeError, ValueError):
+                close_f = None
+            recent_rows.append({
+                "date": str(idx.date()),
+                "signal": sig_val,
+                "setup": str(row.get("asta_setup", "")),
+                "confidence": conf_f,
+                "stop_loss": sl_f,
+                "target": tgt_f,
+                "close": close_f,
+                "outcome": str(outcome_v),
+                "pts": round(float(pts_v), 2) if pts_v is not None else None,
+            })
+
+        return AlgoPerformanceOut(
+            kpis=kpis,
+            equity_curve=equity_curve,
+            signal_markers=signal_markers,
+            recent_signals=recent_rows,
+        ).model_dump(mode="json")
+
+    elif algo.algo_type == "ddqn":
+        # DDQN: derive available KPIs from training_runs; 6 trade-level KPIs are null
+        from rita.repositories.training import TrainingRunsRepository
+
+        inst = algo.instrument.upper()
+        all_runs = TrainingRunsRepository(db).read_all()
+        inst_runs = [r for r in all_runs
+                     if r.instrument and r.instrument.upper() == inst
+                     and r.status in ("complete", "completed")]
+
+        total_pts: float | None = None
+        max_drawdown: float | None = None
+        signal_rate: float | None = None
+
+        if inst_runs:
+            latest = max(inst_runs, key=lambda r: r.recorded_at or r.started_at)
+            if latest.backtest_return is not None:
+                total_pts = round(float(latest.backtest_return) * 100, 2)
+            if latest.backtest_mdd is not None:
+                max_drawdown = round(float(latest.backtest_mdd), 4)
+            if latest.backtest_trades is not None and latest.backtest_return is not None:
+                # Approximate trading days from run dates
+                from rita.repositories.backtest import BacktestRunsRepository
+                bt_runs = [r for r in BacktestRunsRepository(db).read_all()
+                           if r.instrument and r.instrument.upper() == inst
+                           and r.status in ("complete", "completed")]
+                if bt_runs:
+                    bt_latest = max(bt_runs, key=lambda r: r.ended_at or r.recorded_at)
+                    if bt_latest.start_date and bt_latest.end_date:
+                        days = (bt_latest.end_date - bt_latest.start_date).days
+                        trading_days = max(int(days * 252 / 365), 1)
+                        signal_rate = round(latest.backtest_trades / trading_days * 100, 2)
+
+        kpis = AlgoKpisOut(
+            total_pts=total_pts,
+            max_drawdown=max_drawdown,
+            signal_rate=signal_rate,
+            # 6 trade-level KPIs are null for DDQN — per-signal records not available
+            win_rate=None,
+            profit_factor=None,
+            avg_confidence=None,
+            avg_win=None,
+            avg_loss=None,
+            max_consec_wins=None,
+            max_consec_losses=None,
+        )
+        return AlgoPerformanceOut(kpis=kpis).model_dump(mode="json")
+
+    else:
+        # Custom or unknown: return empty
+        return AlgoPerformanceOut(kpis=AlgoKpisOut()).model_dump(mode="json")
+
+
+# ── GET /api/v1/experience/rita/algos/performance ─────────────────────────────
+
+@router.get("/experience/rita/algos/performance",
+            summary="Cross-strategy Algo Performance overview (Experience tier)")
+def algos_performance(
+    instrument: str | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return aggregate KPIs and per-algo summaries for all registered algos.
+
+    Optionally filter to a single instrument via ?instrument=NIFTY.
+    For asta_setup algos: KPIs computed from asta_labeled_dataset.csv.
+    For ddqn algos: KPIs derived from training_runs (trade-level KPIs are null).
+    Experience tier — read-only, no DB writes, no db.commit().
+    """
+    import math
+    import pandas as pd
+    from pathlib import Path
+
+    from rita.config import get_settings as _gs
+    from rita.repositories.algo_repository import AlgoRepository
+    from rita.schemas.algo import AlgoPerfSummaryItem, AlgosPerformanceListResponse
+
+    repo = AlgoRepository(db)
+    all_algos = repo.get_all_active()
+
+    if instrument:
+        all_algos = [a for a in all_algos if a.instrument.upper() == instrument.upper()]
+
+    items: list[AlgoPerfSummaryItem] = []
+
+    for algo in all_algos:
+        win_rate: float | None = None
+        total_pts: float | None = None
+        profit_factor: float | None = None
+        signal_rate: float | None = None
+        num_trades: int | None = None
+
+        if algo.algo_type == "asta_setup":
+            try:
+                _settings = _gs()
+                inst = algo.instrument.upper()
+                csv_path = Path(_settings.data.input_dir) / inst / "asta_labeled_dataset.csv"
+                if csv_path.exists():
+                    df = pd.read_csv(str(csv_path), index_col=0, parse_dates=True)
+                    setup_df = df[df["asta_setup"] == algo.setup_key].copy() if algo.setup_key else df.iloc[0:0]
+                    if not setup_df.empty:
+                        total_rows = len(df)
+                        active_signals = len(setup_df)
+                        MAX_HOLD = 20
+                        highs = df["High"].values
+                        lows = df["Low"].values
+                        n = len(df)
+                        outcomes_map: dict[int, str] = {}
+                        pts_map: dict[int, float] = {}
+                        for idx in setup_df.index:
+                            pos = df.index.get_loc(idx)
+                            sig = df.at[idx, "asta_signal"]
+                            sl_val = df.at[idx, "asta_stop_loss"]
+                            tgt_val = df.at[idx, "asta_target"]
+                            close_val = df.at[idx, "Close"]
+                            try:
+                                sl = float(sl_val)
+                                tgt = float(tgt_val)
+                                close = float(close_val)
+                            except (TypeError, ValueError):
+                                outcomes_map[pos] = "open"
+                                pts_map[pos] = 0.0
+                                continue
+                            if math.isnan(sl) or math.isnan(tgt) or math.isnan(close) or sl == 0 or tgt == 0:
+                                outcomes_map[pos] = "open"
+                                pts_map[pos] = 0.0
+                                continue
+                            outcome = "open"
+                            pts = 0.0
+                            for j in range(pos + 1, min(pos + 1 + MAX_HOLD, n)):
+                                if sig == "BUY":
+                                    if lows[j] <= sl:
+                                        outcome = "stopped"
+                                        pts = sl - close
+                                        break
+                                    if highs[j] >= tgt:
+                                        outcome = "target"
+                                        pts = tgt - close
+                                        break
+                                else:
+                                    if highs[j] >= sl:
+                                        outcome = "stopped"
+                                        pts = close - sl
+                                        break
+                                    if lows[j] <= tgt:
+                                        outcome = "target"
+                                        pts = close - tgt
+                                        break
+                            outcomes_map[pos] = outcome
+                            pts_map[pos] = round(pts, 2)
+                        setup_df = setup_df.copy()
+                        setup_df["_outcome"] = [outcomes_map.get(df.index.get_loc(i), "open") for i in setup_df.index]
+                        setup_df["_pts"] = [pts_map.get(df.index.get_loc(i), 0.0) for i in setup_df.index]
+                        resolved = setup_df[setup_df["_outcome"] != "open"]
+                        target_hit = resolved[resolved["_outcome"] == "target"]
+                        stopped_out = resolved[resolved["_outcome"] == "stopped"]
+                        if len(resolved) > 0:
+                            win_rate = round(len(target_hit) / len(resolved) * 100, 2)
+                            total_pts = round(float(resolved["_pts"].sum()), 2)
+                            num_trades = len(resolved)
+                            gross_win = float(target_hit["_pts"].sum()) if len(target_hit) > 0 else None
+                            gross_loss = float(stopped_out["_pts"].sum()) if len(stopped_out) > 0 else None
+                            if gross_win is not None and gross_loss is not None and abs(gross_loss) > 0:
+                                profit_factor = round(gross_win / abs(gross_loss), 3)
+                        if total_rows > 0:
+                            signal_rate = round(active_signals / total_rows * 100, 2)
+            except Exception:
+                pass  # Skip KPI computation on any CSV error; still include the algo row
+
+        elif algo.algo_type == "ddqn":
+            # DDQN: trade-level KPIs (win_rate, profit_factor) are null — not available
+            # Only signal_rate can be approximated from training_runs; total_pts from backtest_return
+            try:
+                from rita.repositories.training import TrainingRunsRepository
+
+                inst = algo.instrument.upper()
+                all_runs = TrainingRunsRepository(db).read_all()
+                inst_runs = [r for r in all_runs
+                             if r.instrument and r.instrument.upper() == inst
+                             and r.status in ("complete", "completed")]
+                if inst_runs:
+                    latest = max(inst_runs, key=lambda r: r.recorded_at or r.started_at)
+                    if latest.backtest_return is not None:
+                        total_pts = round(float(latest.backtest_return) * 100, 2)
+                    if latest.backtest_trades is not None:
+                        num_trades = int(latest.backtest_trades)
+                # win_rate and profit_factor remain null for DDQN
+            except Exception:
+                pass
+
+        items.append(AlgoPerfSummaryItem(
+            algo_id=algo.algo_id,
+            name=algo.name,
+            algo_type=algo.algo_type,
+            instrument=algo.instrument,
+            status=algo.status,
+            win_rate=win_rate,
+            total_pts=total_pts,
+            profit_factor=profit_factor,
+            signal_rate=signal_rate,
+            num_trades=num_trades,
+        ))
+
+    total_algos = len(items)
+    live_algos = sum(1 for a in all_algos if a.status == "live")
+
+    # Aggregate: avg win rate across algos that have it
+    win_rates = [i.win_rate for i in items if i.win_rate is not None]
+    avg_win_rate = round(sum(win_rates) / len(win_rates), 2) if win_rates else None
+
+    # Best algo by win rate
+    best_algo_name: str | None = None
+    ranked = [i for i in items if i.win_rate is not None]
+    if ranked:
+        best = max(ranked, key=lambda i: i.win_rate)  # type: ignore[arg-type]
+        best_algo_name = best.name
+
+    # total_signals = sum of num_trades (closest available proxy for total signal count)
+    total_signals = sum(i.num_trades for i in items if i.num_trades is not None)
+
+    return AlgosPerformanceListResponse(
+        total_algos=total_algos,
+        live_algos=live_algos,
+        avg_win_rate=avg_win_rate,
+        best_algo_name=best_algo_name,
+        total_signals=total_signals,
+        algos=items,
+    ).model_dump(mode="json")
+
+
+# ── GET /api/v1/experience/rita/algos/{algo_id}/signal ─────────────────────────
+
+@router.get("/experience/rita/algos/{algo_id}/signal",
+            summary="Check current signal for a registered algo (Experience tier)")
+def algo_check_now(
+    algo_id: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return the current trading signal for a registered algo.
+
+    For asta_setup algos: reads last row of asta_labeled_dataset.csv filtered by setup_key.
+    For ddqn algos: loads latest model zip and runs run_policy() at 'medium' tolerance
+    to get today_action and allocation.
+    Best-effort fetch_kite_quote for live LTP (kite_ltp=null on failure).
+    Experience tier — read-only, no DB writes, no db.commit().
+    Never raises 500 for missing data; returns AlgoSignalOut with null fields instead.
+    """
+    import math
+    import pandas as pd
+    from pathlib import Path
+    from fastapi import HTTPException
+
+    from rita.repositories.algo_repository import AlgoRepository
+    from rita.schemas.algo import AlgoSignalOut
+    from rita.services.kite_market_data import fetch_kite_quote
+
+    repo = AlgoRepository(db)
+    algo = repo.find_by_id(algo_id)
+    if algo is None:
+        raise HTTPException(status_code=404, detail=f"Algo '{algo_id}' not found")
+
+    signal: str | None = None
+    target: float | None = None
+    stop_loss: float | None = None
+    confidence: float | None = None
+    action: str | None = None
+    allocation_pct: float | None = None
+    close: float | None = None
+    as_of: str | None = None
+    message: str = ""
+
+    if algo.algo_type == "asta_setup":
+        try:
+            from rita.config import get_settings as _gs
+            _settings = _gs()
+            inst = algo.instrument.upper()
+            csv_path = Path(_settings.data.input_dir) / inst / "asta_labeled_dataset.csv"
+            if not csv_path.exists():
+                message = f"No asta_labeled_dataset.csv for {inst}"
+            else:
+                df = pd.read_csv(str(csv_path), index_col=0, parse_dates=True)
+                setup_df = df[df["asta_setup"] == algo.setup_key] if algo.setup_key else df
+                if setup_df.empty:
+                    message = "No signals for this setup key"
+                else:
+                    last_row = setup_df.iloc[-1]
+                    raw_sig = last_row.get("asta_signal")
+                    signal = str(raw_sig) if raw_sig is not None else None
+                    if signal in (None, "nan", ""):
+                        signal = None
+                    tgt_v = last_row.get("asta_target")
+                    sl_v = last_row.get("asta_stop_loss")
+                    close_v = last_row.get("Close")
+                    conf_v = last_row.get("asta_confidence")
+                    try:
+                        fv = float(tgt_v)
+                        target = round(fv, 2) if not math.isnan(fv) else None
+                    except (TypeError, ValueError):
+                        pass
+                    try:
+                        fv = float(sl_v)
+                        stop_loss = round(fv, 2) if not math.isnan(fv) else None
+                    except (TypeError, ValueError):
+                        pass
+                    try:
+                        fv = float(close_v)
+                        close = round(fv, 2) if not math.isnan(fv) else None
+                    except (TypeError, ValueError):
+                        pass
+                    try:
+                        cv = float(conf_v)
+                        confidence = round(cv, 4) if not math.isnan(cv) else None
+                    except (TypeError, ValueError):
+                        pass
+                    try:
+                        as_of = str(setup_df.index[-1].date())
+                    except Exception:
+                        pass
+                    message = f"ASTA signal: {signal or 'none'} as of {as_of or 'unknown'}"
+        except Exception as exc:
+            message = f"Could not compute ASTA signal: {type(exc).__name__}"
+
+    elif algo.algo_type == "ddqn":
+        try:
+            from rita.config import get_settings as _gs
+            from rita.repositories.model_artifact import ModelArtifactRepository
+            from rita.core.goal_model_runs import run_policy, ACTION_ALLOCATION
+            from rita.core.instrument_config import load_instrument_env_config
+
+            inst = algo.instrument.upper()
+            artifact_repo = ModelArtifactRepository.from_settings()
+            _settings = _gs()
+            lineages = _settings.goal_selection.model_lineages
+            if not lineages:
+                message = "No model lineages configured"
+            else:
+                lineage = lineages[0]
+                path = artifact_repo.find(inst, lineage)
+                if path is None:
+                    message = f"No model found for {inst}"
+                else:
+                    model = artifact_repo.load(path)
+                    frame = artifact_repo.load_indicator_frame(inst)
+                    if frame is None:
+                        message = f"No indicator data for {inst}"
+                    else:
+                        df = frame.df
+                        split = artifact_repo.split_for(lineage, inst, path, df.index)
+                        env_cfg = load_instrument_env_config(inst)
+                        sha = artifact_repo.sha256(path)
+                        run = run_policy(model, df, env_cfg, split, "medium",
+                                         instrument=inst, lineage=lineage.name,
+                                         model_sha12=sha[:12])
+                        action = run.today_action
+                        allocation_pct = ACTION_ALLOCATION.get(action, 0.0) * 100
+                        try:
+                            as_of = str(run.as_of)
+                        except Exception:
+                            pass
+                        try:
+                            close = round(float(df["Close"].iloc[-1]), 2)
+                        except Exception:
+                            pass
+                        message = f"DDQN action: {action} as of {as_of or 'unknown'}"
+        except Exception as exc:
+            message = f"Could not compute DDQN signal: {type(exc).__name__}"
+
+    else:
+        message = f"Signal check not supported for algo type '{algo.algo_type}'"
+
+    # Best-effort Kite LTP — never raises
+    kite_ltp: float | None = None
+    try:
+        q = fetch_kite_quote(algo.instrument)
+        if q is not None:
+            raw_ltp = q.get("ltp")
+            if raw_ltp is not None:
+                kite_ltp = float(raw_ltp)
+    except Exception:
+        pass
+
+    return AlgoSignalOut(
+        algo_id=algo.algo_id,
+        name=algo.name,
+        algo_type=algo.algo_type,
+        instrument=algo.instrument,
+        signal=signal,
+        target=target,
+        stop_loss=stop_loss,
+        confidence=confidence,
+        action=action,
+        allocation_pct=allocation_pct,
+        close=close,
+        kite_ltp=kite_ltp,
+        as_of=as_of,
+        message=message,
+    ).model_dump(mode="json")

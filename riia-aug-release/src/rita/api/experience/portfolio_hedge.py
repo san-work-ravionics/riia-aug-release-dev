@@ -22,7 +22,9 @@ from rita.models.user import UserModel
 from rita.repositories.market_data import MarketDataCacheRepository
 from rita.repositories.user_portfolio import UserPortfolioRepo
 from rita.repositories.user_portfolio_key import UserPortfolioKeyRepo
+from rita.services.user_portfolio_service import portfolio_currency, portfolio_total
 from rita.schemas.user_portfolio import HoldingItem
+from rita.services.kite_market_data import fetch_put_premium, put_premium_from_csv
 
 router = APIRouter(prefix="/api/v1/experience/fno", tags=["experience:portfolio-hedge"])
 
@@ -49,15 +51,22 @@ class HedgeHolding(BaseModel):
     eligible: bool
     strike_pct: float         # negative = OTM put distance (e.g. -7.5 → 7.5% OTM)
     strike_label: str
-    cost_pct: float           # put-buy monthly premium as % of position
+    cost_pct: float           # put-buy MONTHLY premium as % of position (Zerodha quote when cost_source='kite', else 1m Black-Scholes estimate)
+    cost_source: str = "estimated"   # 'kite' (live quotes) | 'kite_csv' (deployed Zerodha snapshot) | 'estimated'
+    cost_detail: str | None = None   # e.g. 'Zerodha RELIANCE26OCT2400PE @ 31.5 (expiry 2026-10-27)'
     protected_pct: int
     ann_vol_pct: float        # annualised realised volatility %
-    call_sell_cost_pct: float # BS call premium at symmetric OTM level
+    call_sell_cost_pct: float # monthly BS call premium at symmetric OTM level
     duration: str             # '1m' | '3m' | '1y'
     # EUR-denominated fields (None when portfolio has no total_value_eur stored)
     position_eur: float | None = None        # allocation_pct/100 * total_value_eur
-    put_cost_eur: float | None = None        # full-duration put premium in EUR
-    var_95_eur: float | None = None          # 2σ downside EUR = 95% VaR
+    put_cost_eur: float | None = None        # 12-month ATM put premium in EUR (reference; used by the savings table)
+    monthly_cost_eur: float | None = None    # position_eur * cost_pct/100 — the EUR value of cost_pct (same basis, per month)
+    var_95_eur: float | None = None          # 1σ downside EUR
+    # Quarterly risk fields
+    quarterly_var_pct: float | None = None   # 1σ quarterly VaR as %
+    quarterly_var_eur: float | None = None   # 1σ quarterly VaR in EUR
+    hist_breach_prob_pct: float | None = None # % of historical quarters breaching 1σ
 
 
 class HedgeAggregate(BaseModel):
@@ -71,6 +80,7 @@ class PortfolioHedgeResponse(BaseModel):
     aggregate: HedgeAggregate
     coverage: int
     duration: str
+    currency: str = "EUR"   # F44 P2: the *_eur amounts are in this (portfolio) currency
 
 
 # ── Black-Scholes helpers ──────────────────────────────────────────────────────
@@ -178,11 +188,30 @@ def _coverage_params(
     return strike_pct, strike_label, cost_pct, protected_pct, call_sell_cost_pct
 
 
+def _quarterly_stats(closes: list[float]) -> tuple[float | None, float | None]:
+    """Compute quarterly (63-trading-day) VaR and historical breach probability.
+
+    Returns (quarterly_var_pct, hist_breach_prob_pct) or (None, None) if insufficient data.
+    """
+    if len(closes) < 126:
+        return None, None
+    qtr_returns = [
+        (closes[i] - closes[i - 63]) / closes[i - 63] * 100
+        for i in range(63, len(closes))
+    ]
+    qtr_vol = statistics.stdev(qtr_returns)
+    var_1sigma = round(qtr_vol, 2)
+    breaches = sum(1 for r in qtr_returns if r < -var_1sigma)
+    breach_pct = round(breaches / len(qtr_returns) * 100, 1)
+    return var_1sigma, breach_pct
+
+
 # ── Endpoint ──────────────────────────────────────────────────────────────────
 @router.get("/portfolio-hedge", response_model=PortfolioHedgeResponse)
 def get_portfolio_hedge(
     coverage: int = Query(default=50, ge=0, le=100, description="Coverage level 0–100 %"),
-    total_value_eur: float | None = Query(default=None, description="Portfolio total EUR value override (frontend-supplied)"),
+    total_value_eur: float | None = Query(default=None, description="Legacy: portfolio total override (frontend-supplied)"),
+    total_value: float | None = Query(default=None, description="F44 P2: portfolio total override in the portfolio currency"),
     current_user: UserModel = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PortfolioHedgeResponse:
@@ -193,7 +222,8 @@ def get_portfolio_hedge(
     Allocation wizard tabs can show Put Buy vs Sell Call comparison with σ-anchored
     scenarios. Read-only — no db.commit().
     """
-    t_months = 12.0
+    t_months = 12.0          # full-duration figures (put_cost_eur, var_95_eur)
+    cost_t_months = 1.0      # cost_pct / call_sell_cost_pct are MONTHLY premiums (matches Zerodha monthly quotes)
 
     key = UserPortfolioKeyRepo(db).find_by_user_id(current_user.id)
     if key is None:
@@ -209,7 +239,14 @@ def get_portfolio_hedge(
     if not holdings_raw:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Portfolio has no holdings")
 
-    total_eur: float | None = total_value_eur if total_value_eur is not None else portfolio.total_value_eur
+    # F44 P2: the total is in the portfolio currency (legacy rows: total_value_eur, EUR).
+    if total_value is not None:
+        total_eur: float | None = total_value
+    elif total_value_eur is not None:
+        total_eur = total_value_eur
+    else:
+        total_eur = portfolio_total(portfolio)
+    currency = portfolio_currency(portfolio)
 
     all_records = MarketDataCacheRepository(db).read_all()
     from collections import defaultdict
@@ -252,19 +289,42 @@ def get_portfolio_hedge(
 
         vol, return_1y, rs = _vol_and_return(inst_id)
         strike_pct, strike_label, cost_pct, protected_pct, call_sell_cost_pct = _coverage_params(
-            coverage, vol, hedge_type, alloc, t_months
+            coverage, vol, hedge_type, alloc, cost_t_months
         )
+
+        # Real hedge cost for India F&O names / indices: live Zerodha option quotes, else the
+        # deployed snapshot CSV; the model estimate stays when neither is available.
+        cost_source, cost_detail = "estimated", None
+        if eligible or inst_id in {"NIFTY", "BANKNIFTY"}:
+            spread = 6.0 if hedge_type == "put_spread" else None
+            kite = fetch_put_premium(inst_id, strike_pct, spread_width_pct=spread)
+            if kite is not None:
+                cost_pct, cost_source, cost_detail = kite["cost_pct"], "kite", kite["detail"]
+            else:
+                # Prod has no Kite: use the snapshot CSV fetched locally and deployed as data.
+                snap = put_premium_from_csv(inst_id, strike_pct, spread_width_pct=spread)
+                if snap is not None:
+                    cost_pct, cost_source, cost_detail = snap["cost_pct"], "kite_csv", snap["detail"]
+
+        # Quarterly risk from full history
+        all_recs = sorted(by_inst.get(inst_id, []), key=lambda r: r.date)
+        all_closes = [float(r.close) for r in all_recs if r.close]
+        q_var_pct, q_breach_pct = _quarterly_stats(all_closes)
 
         pos_eur: float | None = None
         put_cost_eur: float | None = None
+        monthly_cost_eur: float | None = None
         var_95_eur: float | None = None
+        q_var_eur: float | None = None
         if total_eur is not None:
             pos_eur = round(total_eur * alloc / 100.0, 2)
-            # ATM put (strike = 0% OTM): max loss = premium only — clean story for non-savvy users
             atm_cost_pct = _bs_put_pct(vol, 0.0, t_months=t_months)
             put_cost_eur = round(pos_eur * atm_cost_pct / 100.0, 2)
+            monthly_cost_eur = round(pos_eur * cost_pct / 100.0, 2)
             sigma_eur = pos_eur * vol / 100.0 * (t_months / 12.0) ** 0.5
-            var_95_eur = round(2.0 * sigma_eur, 2)
+            var_95_eur = round(sigma_eur, 2)
+            if q_var_pct is not None:
+                q_var_eur = round(pos_eur * q_var_pct / 100.0, 2)
 
         result_holdings.append(HedgeHolding(
             instrument_id=inst_id,
@@ -276,13 +336,19 @@ def get_portfolio_hedge(
             strike_pct=round(strike_pct, 2),
             strike_label=strike_label,
             cost_pct=cost_pct,
+            cost_source=cost_source,
+            cost_detail=cost_detail,
             protected_pct=protected_pct,
             ann_vol_pct=round(vol, 2),
             call_sell_cost_pct=call_sell_cost_pct,
             duration="1y",
             position_eur=pos_eur,
             put_cost_eur=put_cost_eur,
+            monthly_cost_eur=monthly_cost_eur,
             var_95_eur=var_95_eur,
+            quarterly_var_pct=q_var_pct,
+            quarterly_var_eur=q_var_eur,
+            hist_breach_prob_pct=q_breach_pct,
         ))
 
     total_weight = sum(h.weight for h in result_holdings) or 1.0
@@ -300,4 +366,5 @@ def get_portfolio_hedge(
         ),
         coverage=coverage,
         duration="1y",
+        currency=currency,
     )

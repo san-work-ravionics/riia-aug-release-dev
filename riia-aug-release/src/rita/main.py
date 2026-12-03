@@ -31,7 +31,7 @@ from rita.exception_handlers import (
     unhandled_exception_handler,
     validation_exception_handler,
 )
-from rita.logging_config import configure_logging
+from rita.logging_config import configure_logging, install_access_log_redaction
 from rita.metrics import instrument_app
 from rita.middleware import ApiCallLogMiddleware, TraceIDMiddleware
 from rita.repositories.base import RepositoryValidationError
@@ -51,7 +51,8 @@ from rita.api.v1.system.training_runs import router as training_runs_router
 from rita.api.v1.system.drift import router as drift_router
 from rita.api.v1.system.data_prep import router as data_prep_router
 from rita.api.v1.system.mcp_calls import router as mcp_calls_router
-from rita.interfaces.mcp_sse_app import handle_sse, sse_transport
+from rita.api.v1.system.hedge_plan_history import router as hedge_plan_history_router
+from rita.interfaces.mcp_http_app import mcp_endpoint, mcp_http_app
 from rita.api.v1.system.client_errors import router as client_errors_router
 from rita.api.v1.workflow.train import router as train_router
 from rita.api.v1.workflow.backtest import router as backtest_router
@@ -70,22 +71,51 @@ from rita.api.experience.users import router as users_traffic_router
 from rita.api.v1.workflow.chat import router as chat_router
 from rita.api.v1.workflow.commentary import router as commentary_router
 from rita.api.v1.workflow.user_portfolio import router as user_portfolio_workflow_router
+from rita.api.v1.workflow.invest_game_plan import router as invest_game_plan_router
 from rita.api.v1.portfolio import router as portfolio_router
 from rita.api.experience.user_portfolio import router as user_portfolio_experience_router
 from rita.api.experience.portfolio_hedge import router as portfolio_hedge_router
 from rita.api.experience.fno_hedge_plan import router as fno_hedge_plan_router
+from rita.api.experience.fno_kite_live import router as fno_kite_live_router
+from rita.api.experience.fno_trade_analysis import router as fno_trade_analysis_router
+from rita.api.experience.fno_trade_analytics import router as fno_trade_analytics_router
+from rita.api.experience.fno_trade_import import router as fno_trade_import_router
+from rita.api.v1.workflow.fno_console_import import router as fno_console_import_router
+from rita.api.v1.workflow.fno_console_import import sample_router as fno_console_import_sample_router
+from rita.api.experience.fno_position_value import router as fno_position_value_router
+from rita.api.experience.fno_study import router as fno_study_router
 from rita.api.experience.portfolio_analytics import router as portfolio_analytics_router
 from rita.api.experience.hedge_reasoning import router as hedge_reasoning_router
+from rita.api.experience.optimal_allocation import router as optimal_allocation_router
+from rita.api.experience.equity_scenarios import router as equity_scenarios_router
+from rita.api.experience.experiment_backtest import router as experiment_backtest_router
+from rita.api.experience.fx import router as fx_router
+from rita.api.v1.workflow.jarvis import router as jarvis_workflow_router
+from rita.api.experience.jarvis import router as jarvis_experience_router
+from rita.api.v1.system.algos import router as algos_system_router
+from rita.api.v1.system.architecture import router as architecture_router
+from rita.api.v1.workflow.algos import router as algos_workflow_router
+from rita.api.v1.workflow.kite_session import router as kite_session_router
+from rita.api.v1.workflow.kite_session import callback_router as kite_callback_router
+from rita.api.v1.workflow.fno_experiment_fetch import router as fno_experiment_fetch_router
+from rita.api.experience.fno_kite_status import router as fno_kite_status_router
+from rita.api.experience.fno_manoeuvre_live import router as fno_manoeuvre_live_router
+from rita.api.experience.fno_manoeuvre_events import router as fno_manoeuvre_events_router
+from rita.api.experience.fno_manoeuvre_behaviour import router as fno_manoeuvre_behaviour_router
+from rita.api.experience.fno_hedge_signal import router as fno_hedge_signal_router
 
 _MOBILE_UA_RE = re.compile(r"Android|iPhone|iPod|BlackBerry|IEMobile|Opera Mini", re.IGNORECASE)
 
 settings = get_settings()
 log = structlog.get_logger()
+# F46: the Kite callback query (one-time request_token) must never reach the access log.
+install_access_log_redaction(settings.integrations.kite_callback_path)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging(settings.server.log_level)
+    install_access_log_redaction(settings.integrations.kite_callback_path)  # idempotent
     log.info("app.startup", name=settings.app.name, version=settings.app.version)
     Base.metadata.create_all(bind=engine)
 
@@ -105,6 +135,7 @@ async def lifespan(app: FastAPI):
         ("training_runs",  "backtest_trades","INTEGER"),
         ("paper_positions", "entry_date",   "DATE"),
         ("paper_positions", "expiry_date",  "DATE"),
+        ("manoeuvres",      "und",          "VARCHAR"),   # F47 P1 (dev DBs without alembic)
     ]
     try:
         from rita.database import SessionLocal as _SL
@@ -139,6 +170,10 @@ async def lifespan(app: FastAPI):
             # India — added 2026-05-20
             _Instrument(instrument_id="RELIANCE",  name="Reliance Industries",          exchange="NSE",    country_code="IN", lot_size=None, is_available=True,  yf_ticker="RELIANCE.NS", created_at=_dt.datetime.now(_dt.timezone.utc)),
             _Instrument(instrument_id="SBIN",      name="State Bank of India",          exchange="NSE",    country_code="IN", lot_size=None, is_available=True,  yf_ticker="SBIN.NS",     created_at=_dt.datetime.now(_dt.timezone.utc)),
+            # India — onboarded 2026-11-12 (new lineages)
+            _Instrument(instrument_id="ATHER",     name="Ather Energy",                 exchange="NSE",    country_code="IN", lot_size=None, is_available=True,  yf_ticker="ATHERENERG.NS", created_at=_dt.datetime.now(_dt.timezone.utc)),
+            _Instrument(instrument_id="JIOFIN",    name="Jio Financial Services",       exchange="NSE",    country_code="IN", lot_size=None, is_available=True,  yf_ticker="JIOFIN.NS",   created_at=_dt.datetime.now(_dt.timezone.utc)),
+            _Instrument(instrument_id="ZEEL",      name="Zee Entertainment Enterprises",exchange="NSE",    country_code="IN", lot_size=None, is_available=True,  yf_ticker="ZEEL.NS",     created_at=_dt.datetime.now(_dt.timezone.utc)),
             # EU — added 2026-05-20
             _Instrument(instrument_id="ASRNL",     name="ASR Nederland",                exchange="AMS",    country_code="NL", lot_size=None, is_available=True,  yf_ticker="ASRNL.AS",   created_at=_dt.datetime.now(_dt.timezone.utc)),
             _Instrument(instrument_id="ATO",       name="Atos SE",                      exchange="PAR",    country_code="FR", lot_size=None, is_available=True,  yf_ticker="ATO.PA",      created_at=_dt.datetime.now(_dt.timezone.utc)),
@@ -189,10 +224,6 @@ async def lifespan(app: FastAPI):
                     text("UPDATE instruments SET is_available = 1 WHERE instrument_id = :id"),
                     {"id": _aid},
                 )
-            _db.commit()
-
-            # Disable ATHER — no yfinance data available; remove from active instrument list
-            _db.execute(text("UPDATE instruments SET is_available = 0 WHERE instrument_id = 'ATHER'"))
             _db.commit()
 
             # Upsert any seed instruments not yet in DB (runs on every startup, not just fresh)
@@ -258,6 +289,14 @@ async def lifespan(app: FastAPI):
     except Exception as _exc:
         log.warning("market_data.seed_failed", error=str(_exc))
 
+    # ── F42 P5: sample-data readiness (log only; the page works without the sample) ──
+    try:
+        from rita.repositories.fno_sample_files import FnoSampleFileRepo as _SampleFiles  # noqa: PLC0415
+        _sample = _SampleFiles.from_settings().readiness()
+        log.info("sample_files.ready", ready=_sample.ok, missing=_sample.missing)
+    except Exception as _exc:
+        log.warning("sample_files.check_failed", error=type(_exc).__name__)
+
 
     # ── Seed / sync paper positions (update-or-insert per instrument) ─────────
     try:
@@ -320,7 +359,21 @@ async def lifespan(app: FastAPI):
     except Exception as _exc:
         log.warning("paper_positions.seed_failed", error=str(_exc))
 
-    yield
+    # ── F44 P3: background warm-up of the goal-selection model replays ─────────
+    # Own SessionLocal in the thread (closed in finally); never blocks or fails start-up.
+    try:
+        from rita.config import get_settings as _gs  # noqa: PLC0415
+
+        if _gs().goal_selection.warm_on_startup:
+            from rita.services.goal_selection_service import start_warm_thread  # noqa: PLC0415
+
+            start_warm_thread()
+    except Exception as _exc:
+        log.warning("goal_selection.warm_start_failed", error=type(_exc).__name__)
+
+    # ── F44 P1: MCP streamable HTTP session manager (/mcp) runs with the app ──
+    async with mcp_http_app.lifespan():
+        yield
     log.info("app.shutdown")
 
 
@@ -367,11 +420,13 @@ app.include_router(training_runs_router)
 app.include_router(drift_router)
 app.include_router(data_prep_router)
 app.include_router(mcp_calls_router)
+app.include_router(hedge_plan_history_router)
 app.include_router(client_errors_router)
 
-# -- MCP SSE transport -- remote Claude Desktop access via mcp-remote ----------
-app.add_api_route("/mcp/sse", handle_sse, methods=["GET"], include_in_schema=False)
-app.mount("/mcp/messages", sse_transport.handle_post_message)
+# -- MCP (F44 P1, ADR-007) -- streamable HTTP at /mcp, RITA JWT required --------
+app.add_route("/mcp", mcp_endpoint, methods=["GET", "POST", "DELETE"], include_in_schema=False)
+
+# (F44 P4: the deprecated SSE transport /mcp/sse + /mcp/messages/ is removed — P1 Finding 2.)
 
 # -- Workflow tier -- JWT-protected business process routers ------------------
 app.include_router(train_router, dependencies=[Depends(get_current_user)])
@@ -380,6 +435,11 @@ app.include_router(evaluate_router, dependencies=[Depends(get_current_user)])
 app.include_router(pipeline_router)
 app.include_router(instrument_onboard_router)
 app.include_router(user_portfolio_workflow_router, dependencies=[Depends(get_current_user)])
+app.include_router(invest_game_plan_router, dependencies=[Depends(get_current_user)])
+app.include_router(jarvis_workflow_router)   # F44 P4 A1–A3 (each route has get_current_user)
+app.include_router(kite_session_router)      # F46 P1 POST /api/v1/kite/login (route-level JWT)
+app.include_router(kite_callback_router)     # F46 P1 GET /api/v1/kite/callback (no JWT: nonce + rate limit)
+app.include_router(fno_experiment_fetch_router, dependencies=[Depends(get_current_user)])  # F46 P4 POST /api/v1/workflow/fno/experiment-fetch-data (JWT)
 
 # -- Experience Layer -- UI-shaped aggregation routers (read-only) -------------
 app.include_router(dashboard_router)
@@ -394,8 +454,29 @@ app.include_router(users_traffic_router)
 app.include_router(user_portfolio_experience_router)
 app.include_router(portfolio_hedge_router)
 app.include_router(fno_hedge_plan_router)
+app.include_router(fno_kite_live_router)
+app.include_router(fno_kite_status_router)   # F46 P1 GET /api/v1/experience/fno/kite-status (JWT)
+app.include_router(fno_manoeuvre_live_router)  # F46 P2 GET /api/v1/experience/fno/manoeuvre/live (JWT)
+app.include_router(fno_manoeuvre_events_router)  # F47 P1 GET /api/v1/experience/fno/manoeuvre/events (JWT)
+app.include_router(fno_manoeuvre_behaviour_router)  # F47 P2 GET /api/v1/experience/fno/manoeuvre/behaviour (JWT)
+app.include_router(fno_hedge_signal_router)  # F45 P-C GET /api/v1/experience/fno/hedge-projections|hedge-pnl|hedge-suggestions (JWT)
+app.include_router(fno_trade_analysis_router)
+app.include_router(fno_trade_import_router)
+app.include_router(fno_trade_analytics_router)
+app.include_router(fno_console_import_router)
+app.include_router(fno_console_import_sample_router)
+app.include_router(fno_position_value_router)
+app.include_router(fno_study_router)
 app.include_router(portfolio_analytics_router)
 app.include_router(hedge_reasoning_router)
+app.include_router(optimal_allocation_router)
+app.include_router(equity_scenarios_router)
+app.include_router(experiment_backtest_router)
+app.include_router(fx_router)
+app.include_router(jarvis_experience_router)  # F44 P4 A4–A6 (read-only; get_current_user)
+app.include_router(algos_system_router)       # F46 Algo system CRUD (internal base layer)
+app.include_router(architecture_router)       # groma C4 architecture map (filesystem read)
+app.include_router(algos_workflow_router)     # F46 Algo workflow mutations (JS-callable)
 
 # -- Chat -- local intent classifier + OHLCV dispatch (no external API) -------
 app.include_router(chat_router)
@@ -411,8 +492,20 @@ instrument_app(app)
 
 # -- Static files: dashboard UI (must be last — catch-all) --------------------
 _dashboard_dir = Path(__file__).parent.parent.parent / "dashboard"
+
+
+class _RevalidatingStaticFiles(StaticFiles):
+    """Dashboard files with ``Cache-Control: no-cache``: the browser revalidates every load
+    (cheap 304 via ETag) so a release never leaves a tab running stale ES modules."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 if _dashboard_dir.exists():
-    app.mount("/dashboard", StaticFiles(directory=_dashboard_dir, html=True), name="dashboard")
+    app.mount("/dashboard", _RevalidatingStaticFiles(directory=_dashboard_dir, html=True), name="dashboard")
 
 _agent_ops_dir = Path(__file__).parent.parent.parent / "data" / "agent-ops"
 if _agent_ops_dir.exists():
@@ -555,6 +648,29 @@ def health(db: Session = Depends(get_db)) -> dict:
         "data_freshness": data_freshness,
         "sharpe_trend_last5": sharpe_trend_last5,
         "output_dir": output_dir,
+        "mcp": _mcp_health(),
+        "jarvis": _jarvis_health(),
+    }
+
+
+def _mcp_health() -> dict:
+    """F44 P1 — MCP bus status (stdio is a separate process and is not reported)."""
+    from rita.interfaces.mcp_tools import tools_registered
+
+    return {
+        "tools_registered": tools_registered(),
+        "auth": "on",
+        "transports": ["http", "memory"],
+    }
+
+
+def _jarvis_health() -> dict:
+    """F44 P4 — Jarvis chat model state (MiniLM stays lazy; A1 loads it)."""
+    from rita.core import journey_intents
+
+    return {
+        "chat_model": "ready" if journey_intents.is_ready() else "not_loaded",
+        "intents": len(journey_intents.INTENT_NAMES),
     }
 
 

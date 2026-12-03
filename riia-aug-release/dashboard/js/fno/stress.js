@@ -2,6 +2,12 @@
 import { t } from '../shared/i18n.js';
 import { state } from './state.js';
 import { fmtPnl, pnlClass } from './utils.js';
+import { CCY_SYMBOL, pSym, portfolioTotal, getPortfolioCurrency } from '../shared/portfolio-currency.js';
+
+// Server strings (currency, instrument ids/names) are escaped before they go into innerHTML.
+function _esc(v) {
+  return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
 
 export function computeFilteredStress() {
   const sel = state.riskSelectedInstrument;
@@ -39,15 +45,21 @@ export function renderStressScenarios() {
     const spotStr = refSpot ? ` ~${refSpot.toLocaleString('en-IN', { maximumFractionDigits: 0 })}` : '';
     subEl.textContent = `${t('greeks.stress_sub')}${refInst}${spotStr}${sel ? '' : ' · all instruments'}`;
   }
-  document.getElementById('stress-row').innerHTML = scenarios.map(s => {
-    const isFlat = s.move_pct === 0;
-    const instLbl = s.nifty_level ? `${s.ref_label} ~${s.nifty_level.toLocaleString('en-IN')}` : '—';
-    return `<div class="scenario-card${isFlat ? ' flat' : ''}">
-      <div class="scenario-move">${isFlat ? t('stress.flat') : s.move_label}</div>
-      <div class="scenario-nifty">${instLbl}</div>
-      <div class="scenario-pnl ${pnlClass(s.pnl)}">${fmtPnl(s.pnl)}</div>
-    </div>`;
-  }).join('');
+  const rowEl = document.getElementById('stress-row');
+  if (rowEl) {
+    const body = scenarios.map(s => {
+      const isFlat = s.move_pct === 0;
+      const instLbl = s.nifty_level ? `${_esc(s.ref_label)} ~${s.nifty_level.toLocaleString('en-IN')}` : '—';
+      return `<tr class="rk-stress-row${isFlat ? ' flat' : ''}">
+        <td class="rk-stress-move">${isFlat ? t('stress.flat') : s.move_label}</td>
+        <td class="num rk-stress-lvl">${instLbl}</td>
+        <td class="num rk-stress-pnl ${pnlClass(s.pnl)}">${fmtPnl(s.pnl)}</td>
+      </tr>`;
+    }).join('');
+    rowEl.innerHTML = `<table class="rk-tbl rk-stress-tbl"><thead><tr>
+        <th>Market move</th><th class="num">Reference level</th><th class="num">P&amp;L</th>
+      </tr></thead><tbody>${body}</tbody></table>`;
+  }
   renderStdDevTable();
 }
 
@@ -72,13 +84,13 @@ export function renderStdDevTable() {
     const vol   = p.ann_vol_pct != null ? parseFloat(p.ann_vol_pct) / 100 : null;
     if (price == null || vol == null) continue;
     const cur = d?.currency ?? p.currency ?? 'INR';
-    const sym = { EUR: '€', USD: '$', INR: '₹' }[cur] || '₹';
+    const sym = CCY_SYMBOL[cur] || CCY_SYMBOL.INR;
     instruments.push({ id: p.und, full: p.full || p.und, price, vol, sym });
   }
 
-  // Portfolio summary row — allocation-weighted vol, total EUR value as price
+  // Portfolio summary row — allocation-weighted vol, portfolio total (portfolio currency) as price
   let portfolioInst = null;
-  const portEur = state.portfolioMeta?.total_value_eur ?? null;
+  const portEur = portfolioTotal(state.portfolioMeta);
   if (portEur && greeks.length) {
     let wSum = 0, aSum = 0;
     for (const g of greeks) {
@@ -88,7 +100,7 @@ export function renderStdDevTable() {
       }
     }
     if (aSum > 0) {
-      portfolioInst = { id: 'Portfolio', full: 'Portfolio', price: portEur, vol: wSum / aSum / 100, sym: '€' };
+      portfolioInst = { id: 'Portfolio', full: 'Portfolio', price: portEur, vol: wSum / aSum / 100, sym: pSym() };
     }
   }
 
@@ -100,30 +112,50 @@ export function renderStdDevTable() {
       : { minimumFractionDigits: 2, maximumFractionDigits: 2 };
     return sym + v.toLocaleString('en-US', opts);
   };
+  const fmtMove = (move, sym, isPort) => {
+    const opts = { maximumFractionDigits: 0 };
+    const sign = move < 0 ? '−' : '+';
+    return sign + sym + Math.abs(move).toLocaleString('en-US', opts);
+  };
 
-  const tdNeg = (html, extra = '') =>
-    `<td style="padding:6px 10px;font-size:11px;font-family:'IBM Plex Mono',monospace;color:var(--neg);${extra}">${html}</td>`;
-  const tdPos = (html, extra = '') =>
-    `<td style="padding:6px 10px;font-size:11px;font-family:'IBM Plex Mono',monospace;color:var(--pos);${extra}">${html}</td>`;
-  const tdCtr = (html) =>
-    `<td style="padding:6px 10px;font-size:12px;font-family:'IBM Plex Mono',monospace;border-left:1px solid var(--border);border-right:1px solid var(--border);">${html}</td>`;
+  // F41: padding comes from the scoped .rk-sd-tbl CSS; ±3σ cells carry .rk-sd-x (hidden <=900px)
+  const tdNeg = (html, cls = '') =>
+    `<td class="${cls}" style="font-size:11px;font-family:'IBM Plex Mono',monospace;color:var(--neg);">${html}</td>`;
+  const tdPos = (html, cls = '', extra = '') =>
+    `<td class="${cls}" style="font-size:11px;font-family:'IBM Plex Mono',monospace;color:var(--pos);${extra}">${html}</td>`;
+
+  // Build prob map: und → {p1, p2, p3} from positions
+  const probMap = {};
+  for (const p of positions) {
+    if (p.prob_exceed_1s != null) {
+      probMap[p.und] = { p1: p.prob_exceed_1s, p2: p.prob_exceed_2s, p3: p.prob_exceed_3s };
+    }
+  }
+  const fmtProb = (v) => v != null ? v.toFixed(1) + '%' : '—';
 
   const renderRow = (inst, isPortfolio) => {
     const isSelected = sel === inst.id || (!sel && isPortfolio);
-    const m1 = inst.vol * 1, m2 = inst.vol * 2, m3 = inst.vol * 3;
+    const mVol = inst.vol / Math.sqrt(12);
+    const m1 = inst.price * mVol, m2 = inst.price * mVol * 2, m3 = inst.price * mVol * 3;
     const selStyle = isSelected
       ? 'background:color-mix(in srgb,var(--p02) 12%,transparent);outline:1px solid color-mix(in srgb,var(--p02) 30%,transparent);'
       : '';
-    return `<tr style="cursor:pointer;${selStyle}" data-inst="${inst.id}" class="stddev-row">
-      <td style="padding:6px 10px;font-size:12px;font-weight:${isPortfolio ? '700' : '600'};${isPortfolio ? 'color:var(--p02)' : ''}">${inst.full}</td>
-      <td style="padding:6px 10px;font-size:11px;color:var(--t3);font-family:'IBM Plex Mono',monospace">${(inst.vol * 100).toFixed(1)}%</td>
-      ${tdNeg(fmtPrice(inst.price * (1 - m3), inst.sym, isPortfolio))}
-      ${tdNeg(fmtPrice(inst.price * (1 - m2), inst.sym, isPortfolio))}
-      ${tdNeg(fmtPrice(inst.price * (1 - m1), inst.sym, isPortfolio))}
-      ${tdCtr(fmtPrice(inst.price, inst.sym, isPortfolio))}
-      ${tdPos(fmtPrice(inst.price * (1 + m1), inst.sym, isPortfolio))}
-      ${tdPos(fmtPrice(inst.price * (1 + m2), inst.sym, isPortfolio))}
-      ${tdPos(fmtPrice(inst.price * (1 + m3), inst.sym, isPortfolio))}
+    const probs = isPortfolio ? null : probMap[inst.id];
+    const probCells = `
+      <td style="font-size:11px;font-family:'IBM Plex Mono',monospace;color:var(--t2);border-left:1px solid var(--border)">${fmtProb(probs?.p1)}</td>
+      <td style="font-size:11px;font-family:'IBM Plex Mono',monospace;color:var(--t2)">${fmtProb(probs?.p2)}</td>
+      <td style="font-size:11px;font-family:'IBM Plex Mono',monospace;color:var(--t2)">${fmtProb(probs?.p3)}</td>`;
+    return `<tr style="cursor:pointer;${selStyle}" data-inst="${_esc(inst.id)}" class="stddev-row">
+      <td style="font-size:12px;font-weight:${isPortfolio ? '700' : '600'};${isPortfolio ? 'color:var(--p02)' : ''}">${_esc(inst.full)}</td>
+      <td style="font-size:11px;color:var(--t3);font-family:'IBM Plex Mono',monospace">${(inst.vol * 100).toFixed(1)}%</td>
+      ${tdNeg(fmtMove(-m3, inst.sym, isPortfolio), 'rk-sd-x')}
+      ${tdNeg(fmtMove(-m2, inst.sym, isPortfolio))}
+      ${tdNeg(fmtMove(-m1, inst.sym, isPortfolio))}
+      <td style="font-size:12px;font-family:'IBM Plex Mono',monospace;border-left:1px solid var(--border);border-right:1px solid var(--border);">${fmtPrice(inst.price, inst.sym, isPortfolio)}</td>
+      ${tdPos(fmtMove(+m1, inst.sym, isPortfolio))}
+      ${tdPos(fmtMove(+m2, inst.sym, isPortfolio))}
+      ${tdPos(fmtMove(+m3, inst.sym, isPortfolio), 'rk-sd-x')}
+      ${probCells}
     </tr>`;
   };
 
@@ -134,26 +166,28 @@ export function renderStdDevTable() {
 
   el.innerHTML = `
     <div class="card-hdr">
-      <span class="card-title">Standard Deviation Price Ranges</span>
-      <span class="card-sub">Click a row to filter Risk &amp; Greeks · Portfolio row uses allocation-weighted vol in EUR</span>
+      <span class="card-title">Monthly Move Ranges</span>
+      <span class="card-sub">Click a row to filter Risk &amp; Greeks · Portfolio row uses allocation-weighted vol in ${_esc(getPortfolioCurrency())}</span>
     </div>
     <div class="card-body" style="padding:0">
       <div class="tbl-wrap">
-        <table>
+        <table class="rk-sd-tbl">
           <thead><tr>
             <th>Instrument</th><th>Ann Vol</th>
-            <th style="color:var(--neg)">−3σ</th>
+            <th class="rk-sd-x" style="color:var(--neg)">−3σ</th>
             <th style="color:var(--neg)">−2σ</th>
             <th style="color:var(--neg)">−1σ</th>
             <th style="border-left:1px solid var(--border);border-right:1px solid var(--border)">Current</th>
             <th style="color:var(--pos)">+1σ</th>
             <th style="color:var(--pos)">+2σ</th>
-            <th style="color:var(--pos)">+3σ</th>
+            <th class="rk-sd-x" style="color:var(--pos)">+3σ</th>
+            <th style="border-left:1px solid var(--border);color:var(--t3)">P(1σ)</th>
+            <th style="color:var(--t3)">P(2σ)</th>
+            <th style="color:var(--t3)">P(3σ)</th>
           </tr></thead>
           <tbody>${allRows}</tbody>
           <tfoot><tr>
-            <td colspan="2" style="padding:5px 10px;font-size:10px;color:var(--t4);font-family:'IBM Plex Mono',monospace">1σ 68.3% · 2σ 95.5% · 3σ 99.7% probability price stays within range</td>
-            <td colspan="7"></td>
+            <td colspan="12" style="font-size:10px;color:var(--t4);font-family:'IBM Plex Mono',monospace">Monthly σ = Ann Vol ÷ √12 · absolute move from current price · P(nσ) = empirical % of months where |move| exceeded nσ</td>
           </tr></tfoot>
         </table>
       </div>

@@ -6,6 +6,14 @@
 
 import { api, apiFetch } from './api.js';
 import { ensureDevToken, isLocalDev } from '../shared/dev-auth.js';
+import { ccySymbol, instrumentCurrency, sharesAndCash, REGION_CCY } from '../shared/portfolio-currency.js';
+import { preloadFx, fxRateSync, fxQuotesFor } from '../shared/fx.js';
+
+// F44 P2 (D2): Portfolio Builder keeps the cross-geography view and saves without a location,
+// i.e. a legacy EUR portfolio. Amounts typed here are EUR; instrument prices are in their own
+// currency, so shares use the cached FX rate (GET /api/v1/experience/rita/fx).
+const _PB_CURRENCY = 'EUR';
+const _pbSym = () => ccySymbol(_PB_CURRENCY);
 
 // ── State ─────────────────────────────────────────────────────────────────────
 const _basket = new Set();
@@ -17,6 +25,9 @@ let _sortAsc   = false;
 let _geoCache  = null;
 let _draftItems = [];   // [{id, ret, on}]
 let _activePreset = null;
+let _optimizerMode = false;
+let _optimizerResponse = null;
+let _optimizerFetchId = 0; // race-condition guard: latest-call-wins
 
 // Phase 2: sector, risk_score, return_1y_pct now come from the API.
 // This fallback map is used only when the API field is null (instruments with
@@ -75,13 +86,32 @@ function _totalEurInput() {
   return isNaN(v) || v <= 0 ? 0 : v;
 }
 
-function _sharesAndCash(totalEur, allocPct, price) {
-  if (!totalEur || !allocPct || !price) return null;
-  const allocEur = totalEur * allocPct / 100;
-  const shares   = Math.floor(allocEur / price);
-  const actual   = shares * price;
-  const cash     = allocEur - actual;
-  return { allocEur, shares, actual, cash };
+// Instrument trading currency: its region's currency, else ('Other' region) the instrument's own
+// `currency` from geography-overview, else null (unknown → FX rate unavailable).
+function _ccyForId(id) {
+  if (!_geoCache) return null;
+  for (const r of (_geoCache.regions || [])) {
+    const inst = (r.instruments || []).find(i => i.id === id);
+    if (inst) return instrumentCurrency(inst, r.region);
+  }
+  return null;
+}
+
+// F44 P2 fix: the EUR amount is converted into the instrument's currency before dividing by its
+// native price (was floor(allocEur / price) — India share counts ~91x too low). No FX rate → null.
+// Same currency as the portfolio (e.g. an 'Other' instrument quoted in EUR) → fx 1, no rate needed.
+function _sharesAndCash(totalEur, allocPct, price, id) {
+  return sharesAndCash(totalEur, allocPct, price, fxRateSync(_PB_CURRENCY, _ccyForId(id)));
+}
+
+// Review #4: true when an instrument's share count cannot be computed only because the FX rate
+// (or its currency) is unknown — the UI then says "FX rate unavailable", never a static rate.
+const _FX_UNAVAILABLE = 'FX rate unavailable';
+function _fxMissing(id) {
+  return fxRateSync(_PB_CURRENCY, _ccyForId(id)) == null;
+}
+function _fxNoticeHtml(id) {
+  return `<div id="pb-chip-sc-${id}" class="pb-fx-unavailable" style="margin-top:4px;font-size:10px;color:#b45309">${_FX_UNAVAILABLE}</div>`;
 }
 
 function _regionDisplay(apiRegion) {
@@ -157,21 +187,27 @@ function _renderRegionSummary() {
   const totalEurForCash = _totalEurInput();
   let totalCash = 0;
   let hasPrices = false;
+  const fxMissingIds = [];
   if (totalEurForCash > 0) {
     for (const id of _basket) {
       const p = _priceForId(id);
-      const sc = p ? _sharesAndCash(totalEurForCash, _allocationPct.get(id) ?? 0, p) : null;
-      if (sc) { totalCash += sc.cash; hasPrices = true; }
+      const sc = p ? _sharesAndCash(totalEurForCash, _allocationPct.get(id) ?? 0, p, id) : null;
+      if (sc) { totalCash += sc.cash; hasPrices = true; } else if (p && _fxMissing(id)) { fxMissingIds.push(id); }
     }
   }
   const cashRow = hasPrices
     ? `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;font-size:12px;margin-top:2px">
         <span style="color:var(--t2)">Cash balance</span>
-        <span style="font-family:'IBM Plex Mono',monospace;font-weight:700;font-size:13px;color:#16a34a">€${totalCash.toFixed(0)}</span>
+        <span style="font-family:'IBM Plex Mono',monospace;font-weight:700;font-size:13px;color:#16a34a">${_pbSym()}${totalCash.toFixed(0)}</span>
        </div>`
     : '';
 
-  el.innerHTML = rows.join('') + cashRow;
+  // Review #4: the cash total leaves out instruments without an FX rate — say so
+  const fxRow = fxMissingIds.length
+    ? `<div id="pb-fx-unavailable" style="padding:4px 0;font-size:11px;color:#b45309">${_FX_UNAVAILABLE} for ${fxMissingIds.join(', ')} — no share count or cash shown</div>`
+    : '';
+
+  el.innerHTML = rows.join('') + cashRow + fxRow;
   _updateSummaryStats(allocSum, retCount > 0 ? totalRet / retCount : null);
 }
 
@@ -267,13 +303,13 @@ function _renderBasket() {
       listEl.innerHTML = [..._basket].map(id => {
         const pct   = _allocationPct.get(id) ?? 0;
         const price = _priceForId(id);
-        const sc    = totalEur > 0 && price ? _sharesAndCash(totalEur, pct, price) : null;
+        const sc    = totalEur > 0 && price ? _sharesAndCash(totalEur, pct, price, id) : null;
         const scHtml = sc
           ? `<div id="pb-chip-sc-${id}" style="display:flex;justify-content:space-between;margin-top:4px;font-size:10px;font-family:'IBM Plex Mono',monospace">
                <span style="color:#16a34a;font-weight:700">${sc.shares} shares</span>
-               <span style="color:#64748b">€${sc.cash.toFixed(0)} cash</span>
+               <span style="color:#64748b">${_pbSym()}${sc.cash.toFixed(0)} cash</span>
              </div>`
-          : `<div id="pb-chip-sc-${id}"></div>`;
+          : (totalEur > 0 && price && _fxMissing(id) ? _fxNoticeHtml(id) : `<div id="pb-chip-sc-${id}"></div>`);
         return `<div style="border-radius:8px;background:rgba(190,24,93,.06);border:1px solid rgba(190,24,93,.2);padding:6px 8px">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px">
             <span style="font-size:11px;font-weight:700;font-family:'IBM Plex Mono',monospace;color:#BE185D;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:80px">${id}</span>
@@ -469,6 +505,25 @@ const _HORIZON_PRESETS = {
 function _draftAlloc() {
   const on = _draftItems.filter(i => i.on);
   if (!on.length) return {};
+
+  // Optimizer mode: use backend allocation_pct per instrument
+  if (_optimizerMode && _optimizerResponse && _optimizerResponse.allocations && _optimizerResponse.allocations.length) {
+    const map = {};
+    for (const item of on) {
+      const match = _optimizerResponse.allocations.find(
+        a => a.ticker.toUpperCase() === item.id.toUpperCase()
+      );
+      if (match) {
+        map[item.id] = match.allocation_pct;
+      } else {
+        // Ticker not found in optimizer response — fallback to 0
+        map[item.id] = 0;
+      }
+    }
+    return map;
+  }
+
+  // Equal-weight fallback
   const base = Math.floor(100 / on.length);
   const rem  = 100 - base * on.length;
   const map  = {};
@@ -515,17 +570,74 @@ function _renderDraftDonut(items) {
 
 function _updateDraftStats() {
   const on = _draftItems.filter(i => i.on);
-  const avgRet  = on.length ? on.reduce((s, i) => s + (i.ret || 0), 0) / on.length : null;
-  const avgRisk = on.length ? on.reduce((s, i) => s + _estRisk(i.ret), 0) / on.length : null;
 
   _setText('pb-draft-holdings', on.length || '—');
-  const projEl = document.getElementById('pb-draft-proj-return');
-  if (projEl) {
-    projEl.textContent  = avgRet != null ? _fmtRet(avgRet) : '—';
-    projEl.style.color  = (avgRet || 0) >= 0 ? '#16a34a' : '#dc2626';
+
+  // Mode badge
+  const badgeEl = document.getElementById('pb-draft-mode-badge');
+  if (badgeEl) {
+    if (_optimizerMode) {
+      badgeEl.textContent = 'Optimized';
+      badgeEl.style.display = '';
+      badgeEl.style.background = 'rgba(22,163,106,.12)';
+      badgeEl.style.color = '#16a34a';
+    } else {
+      badgeEl.textContent = 'Equal Weight';
+      badgeEl.style.display = '';
+      badgeEl.style.background = 'rgba(100,116,139,.1)';
+      badgeEl.style.color = '#64748b';
+    }
   }
-  const riskEl = document.getElementById('pb-draft-risk');
-  if (riskEl) riskEl.innerHTML = avgRisk != null ? _riskDots(Math.round(avgRisk)) : '—';
+
+  if (_optimizerMode && _optimizerResponse) {
+    // Portfolio-level metrics from optimizer
+    const projEl = document.getElementById('pb-draft-proj-return');
+    if (projEl) {
+      projEl.textContent = _optimizerResponse.estimated_sharpe != null
+        ? _optimizerResponse.estimated_sharpe.toFixed(2)
+        : '—';
+      projEl.style.color = (_optimizerResponse.estimated_sharpe || 0) >= 1 ? '#16a34a' : '#64748b';
+    }
+    const riskEl = document.getElementById('pb-draft-risk');
+    if (riskEl) {
+      riskEl.textContent = _optimizerResponse.estimated_mdd_pct != null
+        ? _optimizerResponse.estimated_mdd_pct.toFixed(1) + '%'
+        : '—';
+    }
+    // Sharpe and MDD stat rows
+    const sharpeEl = document.getElementById('pb-draft-sharpe');
+    if (sharpeEl) {
+      sharpeEl.textContent = _optimizerResponse.estimated_sharpe != null
+        ? _optimizerResponse.estimated_sharpe.toFixed(2)
+        : '—';
+      sharpeEl.style.color = (_optimizerResponse.estimated_sharpe || 0) >= 1 ? '#16a34a' : '#64748b';
+    }
+    const mddEl = document.getElementById('pb-draft-mdd');
+    if (mddEl) {
+      mddEl.textContent = _optimizerResponse.estimated_mdd_pct != null
+        ? _optimizerResponse.estimated_mdd_pct.toFixed(1) + '%'
+        : '—';
+      mddEl.style.color = (_optimizerResponse.estimated_mdd_pct || 0) > 10 ? '#dc2626' : '#16a34a';
+    }
+  } else {
+    // Equal-weight mode: original stats
+    const avgRet  = on.length ? on.reduce((s, i) => s + (i.ret || 0), 0) / on.length : null;
+    const avgRisk = on.length ? on.reduce((s, i) => s + _estRisk(i.ret), 0) / on.length : null;
+
+    const projEl = document.getElementById('pb-draft-proj-return');
+    if (projEl) {
+      projEl.textContent  = avgRet != null ? _fmtRet(avgRet) : '—';
+      projEl.style.color  = (avgRet || 0) >= 0 ? '#16a34a' : '#dc2626';
+    }
+    const riskEl = document.getElementById('pb-draft-risk');
+    if (riskEl) riskEl.innerHTML = avgRisk != null ? _riskDots(Math.round(avgRisk)) : '—';
+
+    // Hide optimizer-specific stats in equal-weight mode
+    const sharpeEl = document.getElementById('pb-draft-sharpe');
+    if (sharpeEl) sharpeEl.textContent = '—';
+    const mddEl = document.getElementById('pb-draft-mdd');
+    if (mddEl) mddEl.textContent = '—';
+  }
 
   _renderDraftDonut(_draftItems);
 }
@@ -542,10 +654,26 @@ function _renderDraftList() {
     const retColor = (item.ret || 0) >= 0 ? '#16a34a' : '#dc2626';
     const pct = item.on ? (alloc[item.id] || 0) : 0;
     const barW = Math.min(pct * 2, 100);
+
+    // Optimizer mode: show per-instrument Sharpe, MDD, and metric_source
+    let metricsHtml = '';
+    if (_optimizerMode && _optimizerResponse && _optimizerResponse.allocations) {
+      const match = _optimizerResponse.allocations.find(
+        a => a.ticker.toUpperCase() === item.id.toUpperCase()
+      );
+      if (match && item.on) {
+        const srcBadge = match.metric_source === 'model'
+          ? '<span style="font-size:9px;padding:1px 4px;border-radius:3px;background:rgba(22,163,106,.12);color:#16a34a;font-weight:600">model</span>'
+          : '<span style="font-size:9px;padding:1px 4px;border-radius:3px;background:rgba(100,116,139,.1);color:#64748b;font-weight:600">proxy</span>';
+        metricsHtml = `<span style="font-size:10px;color:#64748b;font-family:'IBM Plex Mono',monospace;white-space:nowrap">S:${match.sharpe.toFixed(1)} MDD:${match.mdd_pct.toFixed(0)}%</span> ${srcBadge}`;
+      }
+    }
+
     return `<div style="display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--border);background:${item.on ? 'transparent' : 'rgba(0,0,0,.02)'}">
       <span style="width:16px;text-align:right;font-size:11px;color:var(--t2);font-family:'IBM Plex Mono',monospace">${idx + 1}</span>
       <span style="font-weight:700;font-size:13px;font-family:'IBM Plex Mono',monospace;width:68px">${item.id}</span>
       <span style="font-size:12px;font-weight:700;color:${retColor};font-family:'IBM Plex Mono',monospace;width:52px">${_fmtRet(item.ret)}</span>
+      ${metricsHtml}
       <div style="flex:1;height:5px;border-radius:3px;background:rgba(0,0,0,.08)">
         <div style="width:${barW}%;height:100%;border-radius:3px;background:${item.on ? '#BE185D' : '#cbd5e1'}"></div>
       </div>
@@ -568,7 +696,7 @@ function _horizonReturn(inst, key) {
   return inst.return_1y_pct ?? inst.daily_return_pct;
 }
 
-function _applyPreset(presetKey, geo) {
+async function _applyPreset(presetKey, geo) {
   _activePreset = presetKey;
   const preset = _HORIZON_PRESETS[presetKey];
   if (!preset) return;
@@ -603,6 +731,48 @@ function _applyPreset(presetKey, geo) {
     on: idx < 5,
   }));
 
+  // Call optimizer endpoint — show loading state while in flight
+  const fetchId = ++_optimizerFetchId;
+  const draftEl = document.getElementById('pb-guided-draft');
+  if (draftEl) {
+    draftEl.innerHTML = '<div style="padding:12px 14px;color:#64748b;font-size:12px;display:flex;align-items:center;gap:8px"><span style="display:inline-block;width:14px;height:14px;border:2px solid #BE185D;border-top-color:transparent;border-radius:50%;animation:spin 0.8s linear infinite"></span> Optimizing...</div>';
+  }
+
+  try {
+    const data = await apiFetch('/api/v1/experience/rita/optimal-allocation?horizon=' + presetKey);
+
+    // Race-condition guard: ignore stale responses
+    if (fetchId !== _optimizerFetchId) return;
+
+    if (data && (data.solver_status === 'OPTIMAL' || data.solver_status === 'FEASIBLE')
+        && Array.isArray(data.allocations) && data.allocations.length > 0) {
+      _optimizerMode = true;
+      _optimizerResponse = data;
+
+      // Override draft items with optimizer allocations (ticker matching)
+      _draftItems = data.allocations.map((a, idx) => {
+        const existingItem = ranked.find(r => r.id.toUpperCase() === a.ticker.toUpperCase());
+        return {
+          id: a.ticker.toUpperCase(),
+          ret: existingItem ? _horizonReturn(existingItem, presetKey) : null,
+          on: true,
+        };
+      });
+
+      if (titleEl) titleEl.textContent = preset.label + ' (Optimized)';
+    } else {
+      // Non-optimal status or empty allocations — equal-weight fallback
+      _optimizerMode = false;
+      _optimizerResponse = null;
+    }
+  } catch (e) {
+    // Network error or 500 — fall back to equal-weight silently
+    if (fetchId !== _optimizerFetchId) return;
+    _optimizerMode = false;
+    _optimizerResponse = null;
+    console.warn('[PB] Optimizer fetch failed, using equal-weight:', e.message || e);
+  }
+
   _renderDraftList();
   _updateDraftStats();
 }
@@ -624,14 +794,14 @@ export async function loadPortfolioBuilder() {
       return;
     }
     _geoCache = geo;
+    // F44 P2: EUR → INR / USD rates for whole-share counts (null when not cached)
+    await preloadFx(_PB_CURRENCY, fxQuotesFor(_allInstruments(geo), Object.values(REGION_CCY)));
 
-    // Pre-fill basket from saved portfolio (silent on 401/404)
+    // Pre-fill basket from saved portfolio (silent on 404; api() handles a stale token)
     try {
       const token = sessionStorage.getItem('auth_token');
       if (token) {
-        const up = await apiFetch('/api/v1/experience/user-portfolio', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const up = await api('/api/v1/experience/user-portfolio').catch(() => null);
         if (up && Array.isArray(up.holdings)) {
           for (const h of up.holdings) {
             if (h.instrument_id) _basket.add(h.instrument_id.toUpperCase());
@@ -647,7 +817,7 @@ export async function loadPortfolioBuilder() {
     _renderMap(geo);
     _applyPreset('short_term', geo);
 
-    // Re-render basket chips whenever total EUR changes (shares/cash recalculation)
+    // Re-render basket chips whenever the total changes (shares/cash recalculation)
     const eurInput = document.getElementById('pb-total-eur');
     if (eurInput) eurInput.addEventListener('input', () => _renderBasket());
 
@@ -715,6 +885,16 @@ export function pbToggleDraftItem(id) {
   const item = _draftItems.find(i => i.id === id);
   if (!item) return;
   item.on = !item.on;
+
+  // Toggling an item OFF in optimizer mode switches to equal-weight
+  if (_optimizerMode && !item.on) {
+    _optimizerMode = false;
+    _optimizerResponse = null;
+    const titleEl = document.getElementById('pb-draft-title');
+    const preset = _activePreset ? _HORIZON_PRESETS[_activePreset] : null;
+    if (titleEl && preset) titleEl.textContent = preset.label;
+  }
+
   _renderDraftList();
   _updateDraftStats();
 }
@@ -743,15 +923,16 @@ export function pbSetAlloc(id, pct) {
   if (scEl) {
     const totalEur = _totalEurInput();
     const price    = _priceForId(id);
-    const sc       = totalEur > 0 && price ? _sharesAndCash(totalEur, _allocationPct.get(id) ?? 0, price) : null;
-    scEl.style.display = sc ? 'flex' : 'none';
+    const sc       = totalEur > 0 && price ? _sharesAndCash(totalEur, _allocationPct.get(id) ?? 0, price, id) : null;
+    const fxMissing = !sc && totalEur > 0 && price && _fxMissing(id);
+    scEl.style.display = sc || fxMissing ? 'flex' : 'none';
     scEl.style.justifyContent = 'space-between';
     scEl.style.marginTop = '4px';
     scEl.style.fontSize = '10px';
     scEl.style.fontFamily = "'IBM Plex Mono',monospace";
     scEl.innerHTML = sc
-      ? `<span style="color:#16a34a;font-weight:700">${sc.shares} shares</span><span style="color:#64748b">€${sc.cash.toFixed(0)} cash</span>`
-      : '';
+      ? `<span style="color:#16a34a;font-weight:700">${sc.shares} shares</span><span style="color:#64748b">${_pbSym()}${sc.cash.toFixed(0)} cash</span>`
+      : (fxMissing ? `<span style="color:#b45309">${_FX_UNAVAILABLE}</span>` : '');
   }
 }
 
@@ -785,11 +966,15 @@ export async function pbBuildPortfolio() {
     const rem = 100 - eq * _basket.size;
     if (rem > 0) baseHoldings[0].allocation_pct += rem;
   }
-  // Enrich each holding with whole-share count and cash remainder
+  // Enrich each holding with whole-share count and cash remainder (no FX rate → shares null, noted)
+  const fxMissingSave = [];
   const holdings = baseHoldings.map(h => {
     const price = _priceForId(h.instrument_id);
-    const sc    = totalValueEur && price ? _sharesAndCash(totalValueEur, h.allocation_pct, price) : null;
-    return { ...h, shares: sc ? sc.shares : null, cash_eur: sc ? parseFloat(sc.cash.toFixed(2)) : null };
+    const sc    = totalValueEur && price ? _sharesAndCash(totalValueEur, h.allocation_pct, price, h.instrument_id) : null;
+    const cash  = sc ? parseFloat(sc.cash.toFixed(2)) : null;
+    if (!sc && totalValueEur && price && _fxMissing(h.instrument_id)) fxMissingSave.push(h.instrument_id);
+    // F44 P2: `cash` in the portfolio currency (EUR here) + legacy `cash_eur` for one release
+    return { ...h, shares: sc ? sc.shares : null, cash, cash_eur: cash };
   });
 
   const buildBtn      = document.getElementById('pb-basket-build-btn');
@@ -798,9 +983,11 @@ export async function pbBuildPortfolio() {
   _hide('pb-status-msg');
 
   try {
-    await api('/api/v1/user-portfolio/', 'POST', { name, holdings, total_value_eur: totalValueEur });
+    // No location (D2) → the server stores a legacy EUR portfolio; total_value_eur kept for one release
+    await api('/api/v1/user-portfolio/', 'POST', { name, holdings, total_value: totalValueEur, total_value_eur: totalValueEur });
     const msg = document.getElementById('pb-status-msg');
-    if (msg) { msg.textContent = `Portfolio "${name}" saved with ${_basket.size} instruments.`; msg.style.color = '#16a34a'; msg.style.display = ''; }
+    const fxNote = fxMissingSave.length ? ` ${_FX_UNAVAILABLE} for ${fxMissingSave.join(', ')} — saved without a share count.` : '';
+    if (msg) { msg.textContent = `Portfolio "${name}" saved with ${_basket.size} instruments.${fxNote}`; msg.style.color = fxNote ? '#b45309' : '#16a34a'; msg.style.display = ''; }
   } catch (e) {
     const msg = document.getElementById('pb-status-msg');
     if (msg) { msg.textContent = `Save failed: ${e.message || 'Unknown error'}`; msg.style.color = '#dc2626'; msg.style.display = ''; }

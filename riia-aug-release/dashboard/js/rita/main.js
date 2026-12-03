@@ -15,12 +15,13 @@ import { switchMsTab, loadMarketSignals, loadGoalHint } from './market-signals.j
 import { loadPerformance } from './performance.js';
 import { loadExplain } from './explainability.js';
 import { loadRisk } from './risk.js';
-import { loadExport, runGoal, runMarket, runStrategy, runFullPipeline, doReset } from './export.js';
+import { loadExport, runGoal, runMarket, runStrategy, runFullPipeline, doReset, downloadJSON } from './export.js';
 import { loadTrades, downloadTradeJournal } from './trades.js';
 import { loadScenarios, runScenarioBacktest, setScenarioPeriod } from './scenarios.js';
 import { loadAgentPanel, agentPanelStep, resetAgentPanel, approveAgentProposal, rejectAgentProposal } from './agent-panel.js';
 import { loadAiCompliance, switchAcTab } from './ai-compliance.js';
 import { loadTechnicalAnalysis } from './technical-analysis.js';
+import { loadAstaSignals } from './asta-signals.js';
 import { loadLearnings, toggleLearnCard, switchAgentTab } from './learnings.js';
 import { loadStrategyComparison, scSelectInstrument, scSelectYear } from './strategy-comparison.js';
 import { useChip, sendChatMsg, clearChat, updateChips, showAlerts, refreshChatChips } from './chat.js';
@@ -28,8 +29,11 @@ import { openChartModal, closeChartModal } from './chart-modal.js';
 import { initI18n, setLanguage, applyTranslations } from '../shared/i18n.js';
 import { ensureDevToken } from '../shared/dev-auth.js';
 import { loadMyPortfolio, savePortfolio } from './my-portfolio.js';
-import { loadAgentPerformance, setAgentPerfPeriod, loadAgentPerfTimeline } from './agent-performance.js';
-import { loadPortfolioBuilder, pbToggleInstrument, pbSelectAllRegion, pbClearAllRegion, pbSortTable, pbApplyGoalPreset, pbToggleDraftItem, pbBuildFromDraft, pbClearBasket, pbBuildPortfolio, pbSetAlloc } from './portfolio-builder.js?v=4';
+import { loadAgentPerformance, setAgentPerfPeriod, loadAgentPerfTimeline, loadRLScorecards } from './agent-performance.js';
+import { loadModelEval, meSelectInstrument, meSelectRow, meSortTable } from './model-eval.js';
+import { loadPortfolioBuilder, pbToggleInstrument, pbSelectAllRegion, pbClearAllRegion, pbSortTable, pbApplyGoalPreset, pbToggleDraftItem, pbBuildFromDraft, pbClearBasket, pbBuildPortfolio, pbSetAlloc } from './portfolio-builder.js?v=6';
+import { loadAlgos, algoRegisterToggle, algoSubmitRegister, algoSetLive, algoPause, algoDelete, algoShowPerf, algoCheckNow, algoCloseSignal } from './algos.js';
+import { loadAlgoPerformance } from './algo-performance.js';
 
 // ── Populate section loaders map ───────────────────────────
 _sectionLoaders.market            = async () => { refreshChatChips(); clearChat(); runMarket(); const data = await warmupChat(); if (data) { updateChips(data.chips); showAlerts(data.alerts); } };
@@ -44,11 +48,15 @@ _sectionLoaders.risk              = loadRisk;
 _sectionLoaders.trades            = loadTrades;
 _sectionLoaders.export            = loadExport;
 _sectionLoaders['technical-analysis'] = loadTechnicalAnalysis;
+_sectionLoaders['asta-signals']       = loadAstaSignals;
 _sectionLoaders.learnings             = loadLearnings;
 _sectionLoaders['strategy-compare']    = loadStrategyComparison;
 _sectionLoaders['my-portfolio']        = loadMyPortfolio;
 _sectionLoaders['portfolio-builder']   = loadPortfolioBuilder;
 _sectionLoaders['agent-performance']   = loadAgentPerformance;
+_sectionLoaders['model-eval']          = loadModelEval;
+_sectionLoaders['algos']               = loadAlgos;
+_sectionLoaders['algo-performance']    = loadAlgoPerformance;
 
 // ── Expose to window for inline HTML onclick attributes ────
 window.show                = show;
@@ -58,6 +66,7 @@ window.runGoal            = runGoal;
 window.runMarket          = runMarket;
 window.runStrategy        = runStrategy;
 window.runFullPipeline    = runFullPipeline;
+window.downloadJSON       = downloadJSON;
 window.doReset            = doReset;
 window.downloadTradeJournal = downloadTradeJournal;
 window.setScenarioPeriod  = setScenarioPeriod;
@@ -82,6 +91,7 @@ window.loadExplain        = loadExplain;
 window.loadRisk           = loadRisk;
 window.loadTrades         = loadTrades;
 window.loadTechnicalAnalysis = loadTechnicalAnalysis;
+window.loadAstaSignals    = loadAstaSignals;
 window.loadLearnings      = loadLearnings;
 window.toggleLearnCard          = toggleLearnCard;
 window.switchAgentTab           = switchAgentTab;
@@ -95,6 +105,21 @@ window.loadPortfolioBuilder = loadPortfolioBuilder;
 window.loadAgentPerformance = loadAgentPerformance;
 window.setAgentPerfPeriod = setAgentPerfPeriod;
 window.loadAgentPerfTimeline = loadAgentPerfTimeline;
+window.loadRLScorecards = loadRLScorecards;
+window.loadModelEval = loadModelEval;
+window.meSelectInstrument = meSelectInstrument;
+window.meSelectRow = meSelectRow;
+window.meSortTable = meSortTable;
+window.loadAlgos          = loadAlgos;
+window.loadAlgoPerformance = loadAlgoPerformance;
+window.algoRegisterToggle = algoRegisterToggle;
+window.algoSubmitRegister = algoSubmitRegister;
+window.algoSetLive        = algoSetLive;
+window.algoPause          = algoPause;
+window.algoDelete         = algoDelete;
+window.algoShowPerf       = algoShowPerf;
+window.algoCheckNow       = algoCheckNow;
+window.algoCloseSignal    = algoCloseSignal;
 window.pbToggleInstrument   = pbToggleInstrument;
 window.pbSelectAllRegion    = pbSelectAllRegion;
 window.pbClearAllRegion     = pbClearAllRegion;
@@ -129,7 +154,7 @@ async function selectGeoInstrument(id) {
     if (data) { updateChips(data.chips); showAlerts(data.alerts); }
   }
   await loadActiveInstrument();
-  const instrumentSections = new Set(['trades', 'performance', 'scenarios', 'risk', 'market-signals', 'diagnostics', 'explain', 'technical-analysis', 'learnings', 'strategy-compare']);
+  const instrumentSections = new Set(['trades', 'performance', 'scenarios', 'risk', 'market-signals', 'diagnostics', 'explain', 'technical-analysis', 'asta-signals', 'learnings', 'strategy-compare', 'model-eval']);
   await Promise.all([
     loadHealth(), loadPerfSummary(), loadDrift(), loadProgress(), loadMarketSignals(),
     ...(instrumentSections.has(section) && _sectionLoaders[section] ? [_sectionLoaders[section]()] : []),

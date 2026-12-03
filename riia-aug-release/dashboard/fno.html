@@ -4,6 +4,30 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <script>
+// Report uncaught browser errors to the server log (POST /api/v1/client-error → logs/client-errors.jsonl).
+// Classic script so it runs even when an ES-module import fails. Best effort, never throws.
+(function () {
+  var sent = 0;
+  function report(msg, src, line, col, stack) {
+    if (sent++ > 20) return;
+    try {
+      fetch('/api/v1/client-error', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: String(msg || '').slice(0, 1900), source: src || null,
+          lineno: line || null, colno: col || null, stack: stack ? String(stack).slice(0, 7900) : null,
+          url: location.pathname }) }).catch(function () {});
+    } catch (e) {}
+  }
+  window.addEventListener('error', function (e) {
+    report(e.message || (e.target && e.target.src ? 'resource failed: ' + e.target.src : 'error'),
+      e.filename, e.lineno, e.colno, e.error && e.error.stack);
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e.reason || {};
+    report('UnhandledRejection: ' + (r.message || r), null, null, null, r.stack);
+  });
+})();
+</script>
+<script>
 (function(){
   var p = new URLSearchParams(location.search);
   if (p.get('desktop') === '1') { sessionStorage.setItem('mobileBypass','1'); return; }
@@ -34,7 +58,7 @@ html{scroll-behavior:smooth}
   --shm:0 4px 12px rgba(0,0,0,.08),0 2px 4px rgba(0,0,0,.05);
 }
 body{background:var(--bg);color:var(--text);font-family:var(--fd);font-size:13px;line-height:1.5;min-height:100vh;}
-.shell{display:grid;grid-template-columns:224px 1fr;grid-template-rows:52px 1fr;min-height:100vh;transition:grid-template-columns .22s cubic-bezier(.4,0,.2,1);}
+.shell{display:grid;grid-template-columns:202px 1fr;grid-template-rows:52px 1fr;min-height:100vh;transition:grid-template-columns .22s cubic-bezier(.4,0,.2,1);}
 .shell.nav-collapsed{grid-template-columns:0px 1fr;}
 .shell.nav-collapsed .sidebar{overflow:hidden;border-right:none;}
 
@@ -75,6 +99,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--fd);font-size:13px
 .mkt-price-item{display:flex;align-items:center;justify-content:space-between;padding:5px 16px;}
 .mkt-price-sym{font-family:var(--fm);font-size:10px;font-weight:500;color:var(--t3);letter-spacing:.06em;text-transform:uppercase;}
 .mkt-price-val{font-family:var(--fm);font-size:11px;font-weight:500;color:var(--text);}
+.ta-tab-btn{padding:6px 16px;border:1px solid var(--border);border-radius:100px;background:var(--surface);color:var(--text);font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer;}
+.ta-tab-btn.active{background:var(--p02);border-color:var(--p02);color:#fff;}
 .mkt-price-item[data-und]{cursor:pointer;border-left:2px solid transparent;transition:background .1s,border-color .1s;}
 .mkt-price-item[data-und]:hover{background:var(--surface2);}
 .mkt-price-item[data-und].active{background:var(--p02-bg);border-left-color:var(--p02);}
@@ -194,6 +220,53 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 .chart-wrap{position:relative;height:220px;}
 .chart-wrap.tall{height:280px;}
 .two-col{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px;}
+.three-col{display:grid;grid-template-columns:1fr 1fr 1fr;gap:18px;margin-bottom:18px;}
+
+/* F42 P6 — Behaviour + Suggestions rework.  Sizing is CONTAINER-based (the row/grid host `.ta-cq`
+   measures its own width, so the open/collapsed sidebar does not matter).  Default (also when container
+   queries are unsupported) = ONE row that scrolls sideways.  Thresholds: c8 >=900 grid, c5 >=700, c4 >=560;
+   <=479 wraps to 2 columns.  Between the "grid" threshold and 480 the row stays ONE scrolling row. */
+.ta-cq{container-type:inline-size;min-width:0}
+.kpi.kpi-compact{padding:10px;position:relative;min-width:0}
+.kpi.kpi-compact .kpi-label{font-size:9px;line-height:1.25;min-height:2.5em;padding-right:22px}
+.kpi.kpi-compact .kpi-value{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.kpi.kpi-compact .kpi-sub{font-size:10px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.kpi .kpi-est{position:absolute;top:6px;right:6px;font-family:var(--fm);font-size:8px;padding:0 4px;border-radius:6px;background:rgba(146,72,10,.12);color:#92480A}
+.kpi-row.ta-row1{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x proximity;padding-bottom:6px}
+.kpi-row.ta-row1 .kpi{flex:0 0 120px;scroll-snap-align:start}
+@container (min-width:900px){ .kpi-row.c8{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));overflow:visible} .kpi-row.c8 .kpi{flex:none} }
+@container (min-width:700px){ .kpi-row.c5.ta-row1{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));overflow:visible} .kpi-row.c5.ta-row1 .kpi{flex:none} }
+@container (min-width:560px){ .kpi-row.c4.ta-row1{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));overflow:visible} .kpi-row.c4.ta-row1 .kpi{flex:none} }
+@container (max-width:479px){ .kpi-row.ta-row1{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible} .kpi-row.ta-row1 .kpi{flex:none} }
+.ta-chart-row{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+@container (min-width:720px){ .ta-chart-row{grid-template-columns:repeat(2,minmax(0,1fr))} }
+.ta-two-col{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;align-items:start}
+@container (min-width:900px){ .ta-two-col{grid-template-columns:repeat(2,minmax(0,1fr))} }
+.ta-tbl-wrap{max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:6px}
+.ta-tbl-wrap thead th{position:sticky;top:0;background:var(--surface2)}
+.ta-headline{font-size:14px;font-weight:700;line-height:1.4;margin:6px 0 2px}
+.ta-what{font-size:12px;color:var(--t2);margin:2px 0}
+.ta-how{margin:4px 0 8px}
+.ta-how summary{font-size:11px;cursor:pointer;color:var(--t3)}
+.ta-how div{font-size:11px;color:var(--t2);margin-top:4px}
+.ta-chip{padding:3px 10px;margin:0 6px 6px 0;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--t2);font-family:var(--fm);font-size:11px;cursor:pointer}
+.ta-chip.active{background:var(--p02);border-color:var(--p02);color:#fff}
+.ta-sg-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+@container (min-width:600px){ .ta-sg-grid{grid-template-columns:repeat(2,minmax(0,1fr))} }
+@container (min-width:960px){ .ta-sg-grid{grid-template-columns:repeat(3,minmax(0,1fr))} }
+.ta-sg-card{background:var(--surface);border:1.5px solid var(--border);border-radius:var(--r);padding:10px 12px;min-width:0}
+.ta-sg-card summary{cursor:pointer;list-style:none}
+.ta-sg-card summary::-webkit-details-marker{display:none}
+.ta-sg-sum{display:block}
+.ta-sg-top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;font-weight:700;font-size:13px}
+.ta-sg-badge{font-family:var(--fm);font-size:9px;padding:2px 7px;border-radius:8px;white-space:nowrap;background:var(--surface2);color:var(--t3);border:1px solid var(--border)}
+.ta-sg-badge[data-status="applicable"]{background:var(--p02-bg);color:var(--p02);border-color:var(--p02-bd)}
+.ta-sg-badge[data-status="illustrative"]{background:rgba(146,72,10,.12);color:#92480A;border-color:rgba(146,72,10,.3)}
+.ta-sg-badge[data-status="insufficient_data"]{background:repeating-linear-gradient(45deg,var(--surface2),var(--surface2) 4px,var(--surface) 4px,var(--surface) 8px)}
+.ta-sg-eff{font-size:12px;margin-top:4px}
+.ta-sg-body{margin-top:8px;font-size:12px;border-top:1px dashed var(--border);padding-top:8px}
+.ta-sg-mini{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:6px 0}
+.ta-sg-mini div{background:var(--surface2);border-radius:6px;padding:4px 8px;font-size:11px}
 
 /* Margin util */
 .util-bar-outer{background:var(--surface2);border-radius:100px;height:16px;overflow:hidden;margin:8px 0;}
@@ -223,6 +296,56 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 .scenario-pnl{font-family:var(--fm);font-size:17px;font-weight:600;}
 .scenario-pnl.pos{color:var(--pos);}
 .scenario-pnl.neg{color:var(--neg);}
+
+/* ═══ F41 Risk page — self-contained block, every selector scoped under #page-risk ═══
+   Do not edit the global greek-card, scenario and three-col rules or responsive.css. Merge-safe with F40. */
+#page-risk .card,#page-risk .card-body,#page-risk .two-col>*,#page-risk .rk-three>*{min-width:0;}
+/* Three panels in one row: Net Greeks | Stress | Payoff. 1 column below 1280px (3 narrow columns beside the 202px sidebar are too tight). */
+#page-risk .rk-three{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;margin:18px 0 16px;}
+@media(min-width:769px) and (max-width:1279px){#page-risk .rk-three{grid-template-columns:minmax(0,1fr);}}
+@media(min-width:1280px){#page-risk .rk-three{grid-template-columns:repeat(3,minmax(0,1fr));}}
+#page-risk .rk-three .card-body{padding:10px;}
+#page-risk .rk-three .rk-tbl th,#page-risk .rk-three .rk-tbl td{padding:6px 6px;}
+/* Net Greeks: one group card per underlying */
+#page-risk #greeks-all-grid{display:block;}
+#page-risk .rk-tbl-wrap{min-width:0;}
+#page-risk .rk-tbl{width:100%;}
+#page-risk .rk-tbl thead th{position:static;white-space:normal;}
+#page-risk .rk-tbl td{white-space:normal;overflow-wrap:anywhere;}
+#page-risk .rk-tbl th.num,#page-risk .rk-tbl td.num{text-align:right;}
+#page-risk .rk-tbl td.num{font-family:var(--fm);}
+#page-risk .rk-tbl td.pos,#page-risk .rk-tbl td.neg,#page-risk .rk-tbl td.neu{font-weight:500;}
+#page-risk .rk-tbl td.neu{color:var(--t4);}
+#page-risk .rk-ug-name{font-weight:500;}
+#page-risk .rk-stress-row.flat td{background:var(--surface2);}
+#page-risk .rk-empty{padding:16px;color:var(--t4);font-size:13px;}
+/* Stress cards */
+#page-risk .scenario-row{grid-template-columns:repeat(auto-fit,minmax(88px,1fr));}
+#page-risk .scenario-card{min-width:0;}
+#page-risk .scenario-nifty,#page-risk .scenario-pnl{overflow-wrap:anywhere;}
+/* Std-dev table: fixed layout, no inner horizontal scroll */
+#page-risk #risk-stddev-card .tbl-wrap{overflow-x:hidden;}
+#page-risk .rk-sd-tbl{width:100%;table-layout:fixed;}
+#page-risk .rk-sd-tbl th,#page-risk .rk-sd-tbl td{padding:6px 6px;overflow-wrap:anywhere;white-space:normal;}
+@media(max-width:900px){
+  #page-risk .rk-sd-tbl .rk-sd-x{display:none;}
+}
+@media(max-width:640px){
+  #page-risk .rk-sd-tbl th,#page-risk .rk-sd-tbl td{font-size:10px;padding:5px 3px;}
+}
+/* Payoff grid (beats inline style) */
+#page-risk #payoff-charts-grid>*{min-width:0;}
+/* Payoff is the narrow third panel of .rk-three: stack NIFTY/BANKNIFTY inside it (greeks.js sets an inline 1fr 1fr) */
+#page-risk .rk-three #payoff-charts-grid{grid-template-columns:minmax(0,1fr) !important;}
+@media(max-width:768px){
+  #page-risk #payoff-charts-grid{grid-template-columns:minmax(0,1fr) !important;}
+  #page-risk .two-col{grid-template-columns:minmax(0,1fr);}
+}
+@media(max-width:480px){
+  #page-risk .scenario-row{grid-template-columns:repeat(auto-fit,minmax(78px,1fr));gap:8px;}
+  #page-risk .scenario-pnl{font-size:14px;}
+}
+/* ═══ end F41 Risk page ═══ */
 
 /* Info notes */
 .info-note{background:var(--p04-bg);border:1px solid var(--p04-bd);border-radius:var(--r);padding:10px 14px;font-size:11px;color:var(--p04);margin-bottom:14px;font-family:var(--fm);}
@@ -297,19 +420,6 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 .hqs-badge.green{background:var(--p01-bg);color:var(--p01);border:1px solid var(--p01-bd);}
 .hqs-badge.yellow{background:var(--p03-bg);color:var(--p03);border:1px solid var(--p03-bd);}
 .hqs-badge.red{background:var(--neg-bg);color:var(--neg);border:1px solid var(--neg-bd);}
-.hqs-score{font-family:var(--fm);font-size:11px;font-weight:600;}
-.hqs-score.green{color:var(--p01);}
-.hqs-score.yellow{color:var(--p03);}
-.hqs-score.red{color:var(--neg);}
-.alert-bar{display:flex;align-items:center;gap:10px;padding:12px 16px;border-radius:var(--r);margin-bottom:16px;font-family:var(--fm);font-size:12px;}
-.alert-bar.red{background:var(--neg-bg);border:1px solid var(--neg-bd);color:var(--neg);}
-.alert-bar.yellow{background:var(--p03-bg);border:1px solid var(--p03-bd);color:var(--p03);}
-.alert-bar.green{background:var(--p01-bg);border:1px solid var(--p01-bd);color:var(--p01);}
-.hqs-tier-bar{display:flex;gap:0;height:8px;border-radius:100px;overflow:hidden;margin-top:10px;}
-.hqs-tier-seg{height:100%;transition:width .4s ease;}
-.hqs-tier-seg.red{background:var(--neg);}
-.hqs-tier-seg.yellow{background:var(--p03);}
-.hqs-tier-seg.green{background:var(--p01);}
 
 /* ── Manoeuvre page ──────────────────────────────────── */
 /* Month tiles */
@@ -343,6 +453,8 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 .man-spark-title{font-family:var(--fm);font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--t3);margin-bottom:6px;}
 .man-spark-wrap{flex:1;min-height:0;position:relative;}
 .man-spark-empty{font-family:var(--fm);font-size:11px;color:var(--t4);text-align:center;padding:20px 12px;line-height:1.6;}
+.man-hist-row{margin:8px 0;}
+.man-hist-row .man-spark-wrap{flex:none;height:220px;}
 /* Pool */
 .man-pool-2col{display:grid;grid-template-columns:repeat(4,1fr);padding:8px;gap:4px;max-height:280px;overflow-y:auto;}
 .man-pool-col{display:flex;flex-direction:column;gap:4px;}
@@ -357,10 +469,22 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 .man-snapshot-btn:disabled{opacity:.55;cursor:default;}
 .man-csv-btn{font-family:var(--fm);font-size:11px;padding:5px 12px;border-radius:var(--r);border:1px solid var(--border);background:var(--surface2);color:var(--t2);cursor:pointer;}
 .man-csv-btn:hover{background:var(--surface);color:var(--text);}
+/* F46 P1 — Zerodha (Kite) login chip */
+.man-kite-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto;margin-right:10px;}
+.man-kite-chip{display:inline-flex;align-items:center;gap:6px;font-family:var(--fm);font-size:11px;padding:4px 10px;border-radius:999px;border:1px solid var(--border);background:var(--surface2);color:var(--t2);}
+.man-kite-chip-dot{width:8px;height:8px;border-radius:50%;background:var(--t3);flex-shrink:0;}
+.man-kite-chip.ok .man-kite-chip-dot{background:var(--pos);}
+.man-kite-chip.warn .man-kite-chip-dot{background:var(--p02);}
+.man-kite-chip.off .man-kite-chip-dot{background:var(--t4);}
+.man-kite-chip-note{font-family:var(--fm);font-size:10px;color:var(--t3);}
 @media(max-width:1100px){.man-group-layout{grid-template-columns:1fr;} .man-spark-panel{min-height:120px;}}
 @media(max-width:800px){.man-month-grid{grid-template-columns:repeat(3,1fr);} .man-tab-strip{flex-wrap:wrap;}}
 /* ── Equity Scenarios section ──────────────────────────────────────────── */
 /* Alias equity-scenarios colour tokens → fno palette, scoped to section  */
+#page-hedge-workflow{--run:var(--p03);--run-bg:var(--p03-bg);}
+.geo-kpi{cursor:pointer;border:1.5px solid transparent;border-radius:var(--r);transition:border-color .15s,background .15s;}
+.geo-kpi:hover{border-color:var(--border2);background:var(--surface2);}
+.geo-kpi-active{border-color:var(--run) !important;background:var(--run-bg) !important;}
 #page-equity-scenarios{--run:var(--p01);--run-bg:var(--p01-bg);--run-bd:var(--p01-bd);--warn:var(--p03);--warn-bg:var(--p03-bg);--warn-bd:var(--p03-bd);--danger:var(--neg);--danger-bg:var(--neg-bg);--danger-bd:var(--neg-bd);--build:var(--p02);--build-bg:var(--p02-bg);--build-bd:var(--p02-bd);--ds:var(--p04);--ds-bg:var(--p04-bg);--ds-bd:var(--p04-bd);}
 .es-page-hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;}
 .es-page-hdr-title{font-family:var(--fm);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--t3);}
@@ -448,7 +572,14 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 .ha-spinner{display:inline-block;width:12px;height:12px;border:2px solid var(--border2);border-top-color:var(--p04);border-radius:50%;animation:ha-spin .6s linear infinite;}
 @keyframes ha-spin{to{transform:rotate(360deg)}}
 .ha-timestamp{font-family:var(--fm);font-size:10px;color:var(--t4);margin-bottom:12px;}
-.ha-steps-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-bottom:16px;}
+.ha-steps-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-bottom:16px;}
+.ha-steps-grid--row2{grid-template-columns:minmax(0,1fr);}
+.ha-steps-grid:not(.ha-steps-grid--row2) .reasoning-step{padding:10px 10px;max-height:380px;overflow:auto;font-size:10px;}
+.ha-steps-grid:not(.ha-steps-grid--row2) .reasoning-narrative{font-size:10px;line-height:1.4;}
+.ha-steps-grid:not(.ha-steps-grid--row2) .reasoning-kpi{font-size:10px;}
+@media (max-width:1400px){.ha-steps-grid{grid-template-columns:repeat(3,minmax(0,1fr));}}
+@media (max-width:900px){.ha-steps-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media (max-width:560px){.ha-steps-grid{grid-template-columns:minmax(0,1fr);}}
 .ha-steps-grid .reasoning-connector{display:none;}
 .reasoning-step{background:#fff;border:1px solid var(--border);border-radius:var(--r);padding:14px 16px;margin-bottom:0;display:flex;flex-direction:column;min-width:0;box-shadow:0 1px 3px rgba(0,0,0,.06);}
 .reasoning-step-title{font-family:var(--fd);font-size:11px;font-weight:600;color:var(--text);margin-bottom:6px;line-height:1.3;}
@@ -487,6 +618,14 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 .reasoning-final-verdict--put-buy{background:var(--p04-bg);color:var(--p04);border:1px solid var(--p04-bd);}
 .reasoning-final-verdict--no-hedge{background:var(--surface2);color:var(--t3);border:1px solid var(--border);}
 .ha-confidence{font-family:var(--fm);font-size:11px;color:var(--t3);}
+/* Unified Hedge Workflow stepper (F39 Phase 3) */
+.hw-step{border-radius:6px;white-space:nowrap;transition:background .15s,color .15s;}
+.hw-step--active{background:var(--p03);color:#fff;}
+.hw-step--reached{background:transparent;color:var(--text);border:1px solid var(--p03);}
+.hw-step--pending{background:transparent;color:var(--t3);opacity:.6;border:1px dashed rgba(0,0,0,.2);}
+.hw-nav-btn{padding:6px 16px;border:none;border-radius:6px;background:var(--p03);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer;}
+.hw-nav-btn:disabled{opacity:.4;cursor:not-allowed;}
+.hw-nav-btn.hw-secondary{background:transparent;color:var(--p03);border:1px solid var(--p03);}
 </style>
 <link rel="stylesheet" href="css/responsive.css">
 </head>
@@ -513,7 +652,7 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
       <svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1L1 5v6l7 4 7-4V5L8 1zm0 1.8L13.5 6 8 9.2 2.5 6 8 2.8zM2 7.1l5.5 3.2v3.9L2 11V7.1zm7.5 7.1v-3.9L15 7.1V11l-5.5 3.2z"/></svg>
     </div>
     <span class="logo-name">RIIA</span>
-    <span class="logo-ver">v1.0.0</span>
+    <span class="logo-ver app-ver">v…</span>
   </a>
   <div class="topbar-mid">
     <span class="app-badge">Portfolio Manager · FnO Tracker</span>
@@ -549,8 +688,9 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
     <div class="nav-item p04" data-page="risk">
       <span class="nav-icon">⬡</span> <span data-i18n="nav.risk">Risk &amp; Greeks</span>
     </div>
-    <div class="nav-item p04" data-page="equity-hedge">
-      <span class="nav-icon">⬗</span> <span data-i18n="nav.equity_hedge">Equity Hedge</span>
+    <div class="nav-item p03" data-page="hedge-workflow">
+      <span class="nav-icon">🛡</span> Hedge Workflow
+      <span style="margin-left:auto;background:var(--p03-bg);color:var(--p03);font-family:var(--fm);font-size:9px;font-weight:600;padding:1px 6px;border-radius:100px;">F39</span>
     </div>
     <div class="nav-item p01" data-page="scenarios">
       <span class="nav-icon">↔</span> <span data-i18n="nav.scenarios">Risk-Reward</span>
@@ -558,16 +698,18 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
     <div class="nav-item p01" data-page="equity-scenarios">
       <span class="nav-icon">◎</span> Equity Scenarios
     </div>
-    <div class="nav-item p03" data-page="hedge" id="nav-hedge">
-      <span class="nav-icon">⚠</span> <span data-i18n="nav.hedge">Hedge Radar &amp; History</span>
-      <span id="nav-hedge-badge" style="display:none;margin-left:auto;background:var(--neg);color:#fff;font-family:var(--fm);font-size:9px;font-weight:600;padding:1px 6px;border-radius:100px;"></span>
-    </div>
     <div class="nav-item p03" data-page="manoeuvre">
       <span class="nav-icon">⟳</span> Manoeuvre
     </div>
-    <div class="nav-item p04" data-page="hedge-advisor">
-      <span class="nav-icon">&#9670;</span> Hedge Advisor
-      <span style="margin-left:auto;background:var(--p04-bg);color:var(--p04);font-family:var(--fm);font-size:9px;font-weight:600;padding:1px 6px;border-radius:100px;">F31</span>
+    <div class="nav-item p02" data-page="study">
+      <span class="nav-icon">📊</span> Study
+    </div>
+    <div class="nav-item p02" data-page="experiment">
+      <span class="nav-icon">🧪</span> Experiment
+      <span style="margin-left:auto;background:var(--p02-bg);color:var(--p02);font-family:var(--fm);font-size:9px;font-weight:600;padding:1px 6px;border-radius:100px;">F38</span>
+    </div>
+    <div class="nav-item p02" data-page="trade-analysis">
+      <span class="nav-icon">📈</span> Trade Analysis
     </div>
   </div>
 
@@ -604,38 +746,48 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
     <!-- Main content (revealed after load) -->
     <div id="ph-content" style="display:none">
 
-      <!-- 4 top KPI widgets -->
-      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px">
-        <div class="card" style="text-align:center;padding:16px">
-          <div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.08em;font-family:var(--fm);margin-bottom:6px">Portfolio Value</div>
-          <div id="ph-kpi-portfolio-val" style="font-size:22px;font-weight:700;font-family:var(--fm);color:var(--text)">—</div>
-          <div style="font-size:10px;color:var(--t2);font-family:var(--fm);margin-top:4px">
+      <!-- 6 KPI widgets — single row -->
+      <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:20px">
+        <div class="card" style="text-align:center;padding:14px 8px">
+          <div style="font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.06em;font-family:var(--fm);margin-bottom:6px">Saved Value</div>
+          <div id="ph-kpi-portfolio-val" style="font-size:20px;font-weight:700;font-family:var(--fm);color:var(--text)">—</div>
+          <div style="font-size:9px;color:var(--t2);font-family:var(--fm);margin-top:4px">
             <span id="ph-discover-portfolio-name">—</span>
             <a id="ph-eur-hint" href="/" style="display:none;color:#BE185D;margin-left:4px">Set in Portfolio Builder →</a>
           </div>
         </div>
-        <div class="card" style="text-align:center;padding:16px">
-          <div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.08em;font-family:var(--fm);margin-bottom:6px">1σ Downside Impact</div>
-          <div id="ph-kpi-drop-impact" style="font-size:22px;font-weight:700;font-family:var(--fm);color:#dc2626">—</div>
-          <div style="font-size:10px;color:var(--t3);font-family:var(--fm);margin-top:4px">95% worst-case drop</div>
+        <div class="card" style="text-align:center;padding:14px 8px">
+          <div style="font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.06em;font-family:var(--fm);margin-bottom:6px">Value Today</div>
+          <div id="ph-kpi-value-today" style="font-size:20px;font-weight:700;font-family:var(--fm);color:var(--text)">—</div>
+          <div id="ph-kpi-value-change" style="font-size:9px;color:var(--t3);font-family:var(--fm);margin-top:4px">vs saved</div>
         </div>
-        <div class="card" style="text-align:center;padding:16px">
-          <div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.08em;font-family:var(--fm);margin-bottom:6px">Put Premium</div>
-          <div id="ph-kpi-premium" style="font-size:22px;font-weight:700;font-family:var(--fm);color:var(--text)">—</div>
-          <div style="font-size:10px;color:var(--t3);font-family:var(--fm);margin-top:4px">cost to protect</div>
+        <div class="card" style="text-align:center;padding:14px 8px">
+          <div style="font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.06em;font-family:var(--fm);margin-bottom:6px">Qtr Downside</div>
+          <div id="ph-kpi-drop-impact" style="font-size:20px;font-weight:700;font-family:var(--fm);color:#dc2626">—</div>
+          <div id="ph-kpi-drop-sub" style="font-size:9px;color:var(--t3);font-family:var(--fm);margin-top:4px">1σ quarterly VaR</div>
         </div>
-        <div class="card" style="text-align:center;padding:16px">
-          <div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.08em;font-family:var(--fm);margin-bottom:6px">Loss Protected</div>
-          <div id="ph-kpi-protection" style="font-size:22px;font-weight:700;font-family:var(--fm);color:#2563eb">—</div>
-          <div style="font-size:10px;color:var(--t3);font-family:var(--fm);margin-top:4px">of worst-case</div>
+        <div class="card" style="text-align:center;padding:14px 8px">
+          <div style="font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.06em;font-family:var(--fm);margin-bottom:6px">Hist. Probability</div>
+          <div id="ph-kpi-probability" style="font-size:20px;font-weight:700;font-family:var(--fm);color:#16a34a">—</div>
+          <div id="ph-kpi-prob-sub" style="font-size:9px;color:var(--t3);font-family:var(--fm);margin-top:4px">of 1σ breach</div>
+        </div>
+        <div class="card" style="text-align:center;padding:14px 8px">
+          <div style="font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.06em;font-family:var(--fm);margin-bottom:6px">Put Premium</div>
+          <div id="ph-kpi-premium" style="font-size:20px;font-weight:700;font-family:var(--fm);color:var(--text)">—</div>
+          <div style="font-size:9px;color:var(--t3);font-family:var(--fm);margin-top:4px">cost to protect</div>
+        </div>
+        <div class="card" style="text-align:center;padding:14px 8px">
+          <div style="font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.06em;font-family:var(--fm);margin-bottom:6px">Loss Protected</div>
+          <div id="ph-kpi-protection" style="font-size:20px;font-weight:700;font-family:var(--fm);color:#2563eb">—</div>
+          <div style="font-size:9px;color:var(--t3);font-family:var(--fm);margin-top:4px">of worst-case</div>
         </div>
       </div>
 
       <!-- Holdings selection table — sorted by risk ↓, sticky totals row -->
       <div class="card" style="padding:0;overflow:hidden;margin-bottom:20px">
         <div class="card-hdr">
-          <span class="card-title">Holdings — downside &amp; hedge cost</span>
-          <span class="card-sub">sorted by risk · check to include in hedge</span>
+          <span class="card-title">Holdings — quarterly downside &amp; hedge cost</span>
+          <span class="card-sub" id="ph-holdings-sub">sorted by risk · check to include in hedge</span>
         </div>
         <div class="tbl-wrap" style="max-height:340px">
           <table style="width:100%;border-collapse:collapse;font-size:13px">
@@ -647,9 +799,9 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
                 <th style="padding:9px 10px;text-align:left;font-weight:700">Position (€)</th>
                 <th style="padding:9px 10px;text-align:left;font-weight:700">1Y Return</th>
                 <th style="padding:9px 10px;text-align:left;font-weight:700">Risk</th>
-                <th style="padding:9px 10px;text-align:left;font-weight:700">1σ Down</th>
-                <th style="padding:9px 10px;text-align:left;font-weight:700">Could Drop (€)</th>
-                <th style="padding:9px 10px;text-align:center;font-weight:700">Prob</th>
+                <th style="padding:9px 10px;text-align:left;font-weight:700">Qtr VaR</th>
+                <th style="padding:9px 10px;text-align:left;font-weight:700">Qtr Drop (€)</th>
+                <th style="padding:9px 10px;text-align:center;font-weight:700">Hist Prob</th>
                 <th style="padding:9px 10px;text-align:left;font-weight:700">Put Cost (€)</th>
                 <th style="padding:9px 10px;text-align:left;font-weight:700">Reduce Loss By</th>
                 <th style="padding:9px 14px;text-align:center;font-weight:700">Hedge?</th>
@@ -782,6 +934,48 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
         </div>
       </div>
     </div>
+
+    <!-- F39 Phase 4 (D2): Greeks / stress / expiry-payoff blocks relocated from the retired Equity Hedge page.
+         Ids unchanged — painted by greeks.js / stress.js / payoff.js from _renderAll() and setUnderlying()/setExpiry(). -->
+    <!-- Net Greeks | Stress Scenarios | Payoff at Expiry — three panels in one row (>=1280px) -->
+    <div class="rk-three">
+      <div class="card">
+        <div class="card-hdr">
+          <span class="card-title">Net Greeks</span>
+          <span class="card-sub">Black-Scholes estimates at current spot</span>
+        </div>
+        <div class="card-body">
+          <div id="greeks-all-grid"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-hdr">
+          <span class="card-title">Stress Scenarios</span>
+          <span class="card-sub" id="stress-card-sub">Estimated P&amp;L for market moves</span>
+        </div>
+        <div class="card-body">
+          <div class="rk-tbl-wrap" id="stress-row"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-hdr">
+          <span class="card-title">Payoff at Expiry</span>
+          <span class="card-sub">FnO position sensitivity across underlying price range</span>
+        </div>
+        <div class="card-body">
+          <div id="payoff-charts-grid" style="display:grid;gap:18px;margin-top:4px;">
+            <div id="payoff-nifty-wrap">
+              <div style="font-family:var(--fm);font-size:10px;font-weight:500;color:var(--p02);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px;">NIFTY Payoff at Expiry</div>
+              <div class="chart-wrap tall"><canvas id="payoff-chart"></canvas></div>
+            </div>
+            <div id="payoff-bnkn-wrap">
+              <div style="font-family:var(--fm);font-size:10px;font-weight:500;color:var(--p04);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px;">BANKNIFTY Payoff at Expiry</div>
+              <div class="chart-wrap tall"><canvas id="payoff-chart-bnkn"></canvas></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- ═══════════════════════════════════════════════
@@ -810,152 +1004,6 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
 
 
   <!-- ═══════════════════════════════════════════════
-       HEDGE RADAR
-  ════════════════════════════════════════════════ -->
-  <div class="section" id="page-hedge">
-    <div class="page-hdr">
-      <div>
-        <div class="page-title">Hedge Radar</div>
-        <div class="page-sub">Long option quality · Strike distance · Theta decay risk · DTE scoring</div>
-      </div>
-      <span class="phase-tag p03">Hedge Quality</span>
-    </div>
-
-    <!-- KPI summary row -->
-    <div class="kpi-row c4" id="hqs-kpis"></div>
-
-    <!-- Alert banner -->
-    <div id="hqs-alert-banner"></div>
-
-    <!-- Tier breakdown bar -->
-    <div class="card" style="margin-bottom:18px;" id="hqs-tier-card"></div>
-
-    <!-- Scored positions table -->
-    <div class="card">
-      <div class="card-hdr">
-        <span class="card-title">Long Options — Hedge Quality Scores</span>
-        <span class="card-sub">Sorted by score ascending (worst first) · Only long options are scored</span>
-      </div>
-      <div class="card-body" style="padding:0">
-        <div class="tbl-wrap" style="max-height:420px;">
-          <table>
-            <thead><tr>
-              <th>Instrument</th><th>Exp</th><th>Type</th><th>Strike</th>
-              <th>Qty</th><th>Avg</th><th>LTP</th><th>P&amp;L</th>
-              <th>% OTM</th><th>DTE</th><th>Delta</th><th>Premium</th>
-              <th>Score</th><th>Rating</th>
-            </tr></thead>
-            <tbody id="hqs-tbody"></tbody>
-          </table>
-        </div>
-        <div class="tbl-footer" id="hqs-footer"></div>
-      </div>
-    </div>
-
-    <!-- Scoring methodology note -->
-    <div class="info-note" style="margin-top:14px;">
-      <strong>How scoring works:</strong> &nbsp;Score (0–100) penalises three risk factors independently:
-      <strong>Strike distance</strong> (>5% OTM = −15 pts, >10% = −35 pts, >15% = −45 pts) ·
-      <strong>DTE</strong> (&lt;7 days = −35 pts, &lt;14 = −20 pts, &lt;21 = −10 pts) ·
-      <strong>Delta</strong> (&lt;0.05 = −20 pts, &lt;0.10 = −12 pts, &lt;0.20 = −5 pts).
-      &nbsp;🟢 Good Hedge ≥65 · 🟡 Watch 40–64 · 🔴 Lottery Ticket &lt;40
-    </div>
-
-    <!-- ── Hedge History ─────────────────────────────────────────── -->
-    <div class="section-divider" style="margin-top:32px">Hedge History</div>
-    <div style="font-size:12px;color:var(--t2);font-family:var(--fm);margin-bottom:16px">Multi-day premium trends · Reactive hedging patterns · Anchor positions · Budget utilisation</div>
-
-    <div id="hist-loading" style="display:flex;align-items:center;justify-content:center;height:200px;font-family:var(--fm);font-size:12px;color:var(--t3);">Loading hedge history...</div>
-    <div id="hist-content" style="display:none;">
-
-      <div class="kpi-row c4" id="hist-kpis"></div>
-
-      <div class="card" style="margin-bottom:18px;">
-        <div class="card-hdr">
-          <span class="card-title">Hedge Premium Timeline</span>
-          <span class="card-sub">Daily premium by OTM distance · ▼ = down day for NIFTY</span>
-        </div>
-        <div class="card-body">
-          <div class="chart-wrap tall"><canvas id="hedge-timeline-chart"></canvas></div>
-          <div style="display:flex;gap:20px;margin-top:10px;font-family:var(--fm);font-size:10px;flex-wrap:wrap;">
-            <span><span style="display:inline-block;width:10px;height:10px;background:rgba(26,107,60,0.7);border-radius:2px;margin-right:4px;"></span>Near-ATM (≤5% OTM)</span>
-            <span><span style="display:inline-block;width:10px;height:10px;background:rgba(146,72,10,0.7);border-radius:2px;margin-right:4px;"></span>Mid-OTM (5–10%)</span>
-            <span><span style="display:inline-block;width:10px;height:10px;background:rgba(155,28,28,0.75);border-radius:2px;margin-right:4px;"></span>Far-OTM (>10%)</span>
-            <span style="color:var(--p02);"><span style="display:inline-block;width:20px;height:2px;background:var(--p02);margin-right:4px;vertical-align:middle;"></span>NIFTY close →</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="two-col" style="margin-bottom:18px;">
-        <div class="card">
-          <div class="card-hdr">
-            <span class="card-title">Reactive Hedging Analysis</span>
-            <span class="card-sub">New hedges added on down days vs calm days</span>
-          </div>
-          <div class="card-body" style="padding:0">
-            <div id="reactive-summary" style="padding:14px 16px 8px;"></div>
-            <div class="tbl-wrap" style="max-height:220px;">
-              <table>
-                <thead><tr><th>Date</th><th>NIFTY Chg</th><th>New Opts</th><th>Reactive</th><th>Context</th></tr></thead>
-                <tbody id="reactive-tbody"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-hdr">
-            <span class="card-title">Hedge Budget Utilisation</span>
-            <span class="card-sub">Total long option premium ÷ futures notional</span>
-          </div>
-          <div class="card-body" style="padding:12px 16px;">
-            <div id="budget-summary" style="margin-bottom:14px;"></div>
-            <div id="budget-bars"></div>
-            <div style="font-family:var(--fm);font-size:10px;color:var(--t3);margin-top:8px;">
-              Recommended max: 5% of futures notional &nbsp;·&nbsp; Rule of thumb: insurance should not cost more than your expected alpha
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="card" style="margin-bottom:18px;">
-        <div class="card-hdr">
-          <span class="card-title">Anchor Positions</span>
-          <span class="card-sub" id="anchor-sub">Long options held 4+ days with below-average hedge quality</span>
-        </div>
-        <div class="card-body" style="padding:0">
-          <div class="tbl-wrap">
-            <table>
-              <thead><tr>
-                <th>Instrument</th><th>Days</th><th>% OTM at Entry</th>
-                <th>Entry Avg</th><th>Current LTP</th><th>% Decay</th>
-                <th>HQS Entry→Now</th><th>Current P&L</th><th>LTP Trail</th>
-              </tr></thead>
-              <tbody id="anchor-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hdr">
-          <span class="card-title">Daily Hedge Quality Distribution</span>
-          <span class="card-sub">🟢 Good · 🟡 Watch · 🔴 Lottery Ticket — counts per day</span>
-        </div>
-        <div class="card-body" style="padding:0">
-          <div class="tbl-wrap">
-            <table>
-              <thead><tr><th>Date</th><th>NIFTY</th><th>Chg</th><th>Total Premium</th><th>Near-ATM</th><th>Far-OTM</th><th>Budget %</th><th>🟢</th><th>🟡</th><th>🔴</th><th>New Added</th></tr></thead>
-              <tbody id="hist-day-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-    </div><!-- /hist-content -->
-  </div>
-
-
-  <!-- ═══════════════════════════════════════════════
        MANOEUVRE
   ════════════════════════════════════════════════ -->
   <div class="section" id="page-manoeuvre">
@@ -964,12 +1012,41 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
         <div class="page-title">Position Manoeuvre</div>
         <div class="page-sub">Month tiles · 5 semantic groups · P&amp;L history · Lot pool</div>
       </div>
-      <span class="phase-tag p03">Manoeuvre</span>
+      <!-- F46 P1: Zerodha (Kite) daily login status chip — kite-session.js -->
+      <div class="man-kite-wrap">
+        <span class="man-kite-chip off" id="man-kite-chip"><span class="man-kite-chip-dot" id="man-kite-chip-dot"></span><span id="man-kite-chip-text">Zerodha: —</span></span>
+        <button class="man-csv-btn" id="man-kite-login-btn" onclick="kiteLogin()" style="display:none;" data-i18n="man.kite_login_btn">Login to Zerodha</button>
+        <span class="man-kite-chip-note" id="man-kite-chip-note"></span>
+      </div>
+      <button class="man-snapshot-btn" id="man-live-refresh-btn" onclick="manRefreshLive()" style="flex-shrink:0;" data-i18n="man.live_refresh_btn">⟳ Refresh from Zerodha</button>
     </div>
 
     <!-- Section 1: Month Tiles -->
     <div id="man-month-tiles">
       <div style="text-align:center;padding:24px;font-family:var(--fm);font-size:12px;color:var(--t3);">Loading…</div>
+    </div>
+
+    <!-- P&L history: active group + month total (filled by manoeuvre.js renderHistoryCharts) -->
+    <!-- F47 P3: 60/40 flex split — chart (60%) + behaviour advice panel (40%) -->
+    <div id="man-hist-container" class="man-hist-row" style="display:flex;gap:12px;align-items:flex-start;">
+      <div id="man-hist-chart-wrap" style="flex:0 0 60%;min-width:0;"></div>
+      <div id="man-advice-panel" style="flex:0 0 40%;min-width:0;"><div class="man-spark-panel"><div class="man-spark-title">Behaviour Analysis</div><div style="font-family:var(--fm);font-size:11px;color:var(--t3);padding:8px 0;">Select a tile to see analysis.</div></div></div>
+    </div>
+
+    <!-- F45 Phase C — Hedge Signal card -->
+    <div id="sec-hedge-signal" class="card" style="margin-bottom:8px;">
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1.5px solid var(--border);">
+        <span class="card-title" style="margin:0;">Hedge Signal</span>
+        <span id="hedge-signal-plan-status" style="font-size:11px;color:var(--t3);flex:1;"></span>
+        <span id="hedge-signal-gap" style="font-size:11px;font-weight:600;"></span>
+      </div>
+      <div style="padding:10px;">
+        <div id="hedge-signal-status" style="font-size:11px;color:var(--t3);margin-bottom:6px;"></div>
+        <div style="height:180px;position:relative;margin-bottom:12px;">
+          <canvas id="cv-hedge-pnl"></canvas>
+        </div>
+        <div id="hedge-suggestion-table"></div>
+      </div>
     </div>
 
     <!-- Section 2: Groups -->
@@ -978,12 +1055,8 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
       <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1.5px solid var(--border);flex-wrap:wrap;">
         <span class="card-title" style="margin:0;flex-shrink:0;">Groups</span>
         <div class="man-tab-strip" id="man-tab-strip" style="flex:1;border-bottom:none;margin:0;padding:0;min-width:0;"></div>
+        <button id="man-save-pnl-btn" class="man-csv-btn" onclick="manSavePnlSnapshot()" style="flex-shrink:0;">💾 Save P&amp;L</button>
         <button class="man-csv-btn" onclick="manSaveCsv()" style="flex-shrink:0;">⬇ Export CSV</button>
-        <input id="man-snapshot-notes" type="text" placeholder="Session note (optional)…" maxlength="200"
-          style="flex:0 1 200px;min-width:80px;font-family:var(--fm);font-size:11px;padding:3px 8px;
-                 border-radius:var(--r);border:1px solid var(--border);background:var(--surface);
-                 color:var(--text);outline:none;">
-        <button class="man-snapshot-btn" id="man-snapshot-btn" onclick="manSaveSnapshot()" style="flex-shrink:0;">⬇ Save Snapshot</button>
       </div>
       <!-- Active group card -->
       <div style="padding:10px;">
@@ -1002,220 +1075,243 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
   <!-- ═══════════════════════════════════════════════
        PORTFOLIO BUILDER — Feature 28 Phase 1
   ════════════════════════════════════════════════ -->
-  <!-- ═══════════════════════════════════════════════
-       EQUITY HEDGE SCENARIOS
-  ════════════════════════════════════════════════ -->
-  <div class="section" id="page-equity-hedge">
-    <div class="page-hdr">
-      <div>
-        <div class="page-title">Equity Hedge Scenarios</div>
-        <div class="page-sub">Click an instrument below · Covered Call · Protective Put · Payoff comparison</div>
-      </div>
-      <span class="phase-tag p04">Equity Hedge</span>
-    </div>
-
-    <!-- Geo-region instrument selector — click a tile to select instrument and reload -->
-    <div id="fno-geo-overview" class="card-row" style="margin-bottom:16px;"></div>
-
-    <!-- Loading / Error state -->
-    <div id="eh-loading" style="display:none;align-items:center;justify-content:center;height:80px;font-family:var(--fm);font-size:12px;color:var(--t3);"></div>
-
-    <!-- Results wrapper -->
-    <div id="eh-results" style="display:none;">
-
-      <!-- KPI row — all metrics in single row -->
-      <div style="display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:8px;margin-bottom:16px;">
-        <div class="kpi">
-          <div class="kpi-label">Date Range</div>
-          <div id="eh-kpi-date-range"><div class="kpi-value" style="font-size:12px">—</div></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Start Price</div>
-          <div id="eh-kpi-start-price"><div class="kpi-value">—</div></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">End Price</div>
-          <div id="eh-kpi-end-price"><div class="kpi-value">—</div></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Shares Held</div>
-          <div id="eh-kpi-shares"><div class="kpi-value">—</div></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Lot Size</div>
-          <div id="eh-kpi-lot"><div class="kpi-value">—</div></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">30d Volatility</div>
-          <div id="eh-kpi-vol"><div class="kpi-value">—</div></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Period Return</div>
-          <div id="eh-kpi-return"><div class="kpi-value">—</div></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Hedge Return</div>
-          <div id="eh-kpi-hedge-return"><div class="kpi-value">—</div></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">Net Return</div>
-          <div id="eh-kpi-net-return"><div class="kpi-value">—</div></div>
-        </div>
-      </div>
-
-      <!-- Row 1: Portfolio Value chart + Payoff Comparison at Expiry (side by side) -->
-      <div class="two-col" style="margin-bottom:16px;">
-        <div class="card">
-          <div class="card-hdr">
-            <span class="card-title" id="eh-portfolio-chart-title">Portfolio Value</span>
-            <span class="card-sub">Daily close × shares</span>
-          </div>
-          <div class="card-body">
-            <div class="chart-wrap"><canvas id="eh-portfolio-chart"></canvas></div>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-hdr">
-            <span class="card-title">Payoff Comparison at Expiry</span>
-            <span class="card-sub">P&amp;L vs end-date position across price range</span>
-          </div>
-          <div class="card-body">
-            <div class="chart-wrap"><canvas id="eh-payoff-chart"></canvas></div>
-            <div style="display:flex;gap:20px;margin-top:10px;font-family:var(--fm);font-size:10px;flex-wrap:wrap;">
-              <span><span style="display:inline-block;width:16px;height:2px;background:var(--p02);margin-right:4px;vertical-align:middle;"></span>Unhedged</span>
-              <span><span style="display:inline-block;width:16px;height:2px;background:var(--p01);margin-right:4px;vertical-align:middle;"></span>Covered Call</span>
-              <span><span style="display:inline-block;width:16px;height:2px;background:var(--neg);margin-right:4px;vertical-align:middle;"></span>Protective Put</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Row 2: Hedge Overview (left) + Covered Call / Protective Put stacked (right) -->
-      <div class="two-col" style="margin-bottom:16px;">
-        <div class="card">
-          <div class="card-hdr">
-            <span class="card-title">Hedge Overview</span>
-            <span class="card-sub">At period end</span>
-          </div>
-          <div class="card-body">
-            <div id="eh-overview-lot" style="display:none;margin-bottom:10px;padding:6px 8px;background:rgba(0,0,0,.03);border-left:2px solid var(--p04);font-family:var(--fm);font-size:11px;color:var(--t2);"></div>
-            <div style="margin-bottom:12px;">
-              <div style="font-family:var(--fm);font-size:10px;font-weight:600;color:var(--p01);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px;">Mild Bearish — Covered Call</div>
-              <div id="eh-cc-desc" style="font-family:var(--fm);font-size:12px;color:var(--t2);">—</div>
-            </div>
-            <div>
-              <div style="font-family:var(--fm);font-size:10px;font-weight:600;color:var(--neg);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px;">Strong Bearish — Protective Put</div>
-              <div id="eh-pp-desc" style="font-family:var(--fm);font-size:12px;color:var(--t2);">—</div>
-            </div>
-            <div style="margin-top:12px;padding:8px;background:rgba(0,0,0,.03);border-left:2px solid var(--t3);font-family:var(--fm);font-size:10px;color:var(--t3);">
-              Strikes marked <strong>~</strong> are indicative — derived from Black-Scholes (+/−1σ) on realised vol. Verify actual listed strikes on your exchange before trading.
-            </div>
-          </div>
-        </div>
-        <div style="display:flex;flex-direction:column;gap:12px;">
-          <div class="card">
-            <div class="card-hdr">
-              <span class="card-title">Covered Call</span>
-              <span class="phase-tag p01">Mild Bearish</span>
-              <span id="eh-cc-source-badge"></span>
-            </div>
-            <div class="card-body">
-              <div class="kpi-row c4">
-                <div class="kpi"><div class="kpi-label">Strike</div><div class="kpi-value" id="eh-cc-strike">—</div></div>
-                <div class="kpi"><div class="kpi-label">Premium Rcvd</div><div class="kpi-value pos" id="eh-cc-premium">—</div></div>
-                <div class="kpi"><div class="kpi-label">Max Value</div><div class="kpi-value" id="eh-cc-max-value">—</div></div>
-                <div class="kpi"><div class="kpi-label">Breakeven</div><div class="kpi-value" id="eh-cc-breakeven">—</div></div>
-              </div>
-            </div>
-          </div>
-          <div class="card">
-            <div class="card-hdr">
-              <span class="card-title">Protective Put</span>
-              <span class="phase-tag p03">Strong Bearish</span>
-              <span id="eh-pp-source-badge"></span>
-            </div>
-            <div class="card-body">
-              <div class="kpi-row c4">
-                <div class="kpi"><div class="kpi-label">Strike</div><div class="kpi-value" id="eh-pp-strike">—</div></div>
-                <div class="kpi"><div class="kpi-label">Premium Paid</div><div class="kpi-value neg" id="eh-pp-premium">—</div></div>
-                <div class="kpi"><div class="kpi-label">Floor Value</div><div class="kpi-value" id="eh-pp-floor">—</div></div>
-                <div class="kpi"><div class="kpi-label">Breakeven</div><div class="kpi-value" id="eh-pp-breakeven">—</div></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Row 3: Net Greeks + Stress Scenarios (side by side) -->
-      <div class="two-col" style="margin-bottom:16px;">
-        <div class="card">
-          <div class="card-hdr">
-            <span class="card-title">Net Greeks</span>
-            <span class="card-sub">Black-Scholes estimates at current spot</span>
-          </div>
-          <div class="card-body">
-            <div id="greeks-all-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;"></div>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-hdr">
-            <span class="card-title">Stress Scenarios</span>
-            <span class="card-sub" id="stress-card-sub">Estimated P&amp;L for market moves</span>
-          </div>
-          <div class="card-body">
-            <div class="scenario-row" id="stress-row"></div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Per-Instrument Greeks (full width) -->
-      <div class="card" style="margin-bottom:16px;">
-        <div class="card-hdr">
-          <span class="card-title">Per-Instrument Greeks</span>
-          <span class="card-sub" id="greeks-table-sub">All positions</span>
-        </div>
-        <div class="card-body" style="padding:0">
-          <div class="tbl-wrap">
-            <table>
-              <thead><tr><th>Instrument</th><th>Underlying</th><th>Exp</th><th>Type</th><th>Side</th><th>Delta</th><th>Theta/day</th><th>Vega</th><th>IV%</th></tr></thead>
-              <tbody id="greeks-tbody"></tbody>
-            </table>
-          </div>
-          <div class="tbl-footer" id="greeks-footer"></div>
-        </div>
-      </div>
-
-      <!-- FnO Payoff charts (NIFTY / BANKNIFTY) — full width at bottom -->
-      <div class="card">
-        <div class="card-hdr">
-          <span class="card-title">Payoff at Expiry</span>
-          <span class="card-sub">FnO position sensitivity across underlying price range</span>
-        </div>
-        <div class="card-body">
-          <div id="payoff-charts-grid" style="display:grid;gap:18px;margin-top:4px;">
-            <div id="payoff-nifty-wrap">
-              <div style="font-family:var(--fm);font-size:10px;font-weight:500;color:var(--p02);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px;">NIFTY Payoff at Expiry</div>
-              <div class="chart-wrap tall"><canvas id="payoff-chart"></canvas></div>
-            </div>
-            <div id="payoff-bnkn-wrap">
-              <div style="font-family:var(--fm);font-size:10px;font-weight:500;color:var(--p04);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px;">BANKNIFTY Payoff at Expiry</div>
-              <div class="chart-wrap tall"><canvas id="payoff-chart-bnkn"></canvas></div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-    </div><!-- /eh-results -->
-  </div>
 
   <!-- ═══════════════════════════════════════════════
        MY PORTFOLIO
   ════════════════════════════════════════════════ -->
 
+
   <!-- ═══════════════════════════════════════════════
-       PORTFOLIO HEDGE (Feature 28 Phase 3)
+       UNIFIED HEDGE WORKFLOW (Feature 39 Phase 2/3 — shell + 4 step panels)
   ════════════════════════════════════════════════ -->
-  <div class="section" id="page-portfolio-hedge"></div>
+  <div class="section" id="page-hedge-workflow">
+    <div id="hw-stepper" style="display:flex;align-items:center;gap:4px;margin-bottom:16px;"></div>
+
+    <div id="hw-step-exposure">
+      <div style="display:flex;gap:12px;flex-wrap:nowrap;align-items:stretch;margin-bottom:16px;overflow-x:auto;">
+        <div id="hw-exp-hqs-banner" class="kpi" style="flex:0 0 auto;"></div>
+        <div id="hw-exp-port-sigma" style="display:flex;gap:12px;flex-wrap:nowrap;"></div>
+        <div id="hw-exp-greeks-kpis" style="display:flex;gap:12px;flex-wrap:nowrap;"></div>
+      </div>
+
+      <div id="hw-exp-instrument-select" style="margin-bottom:6px;"></div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:16px;">
+        <div class="kpi" style="flex:1;min-width:280px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div id="hw-exp-sigma-kpis" style="display:flex;gap:16px;flex-wrap:wrap;"></div>
+          <div id="hw-exp-latest-view" style="display:flex;gap:16px;flex-wrap:wrap;"></div>
+          <!-- Loss commentary — typewriter narrative (RITA agent-commentary style), same row as the monthly tiles -->
+          <div id="hw-exp-commentary-box" style="flex:1;min-width:260px;display:none;padding-left:12px;border-left:1px solid var(--border)">
+            <div id="hw-exp-commentary-title" style="font-size:11px;font-weight:600;color:var(--t2);margin-bottom:4px;text-transform:uppercase;letter-spacing:.5px"></div>
+            <div id="hw-exp-commentary-text" style="font-size:13px;color:var(--t1);line-height:1.6"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Latest Price View: monthly 1/2/3σ tiles + narrative sit in the Greeks row above; candles vs 1σ line -->
+      <div class="two-col" style="margin-bottom:16px;">
+        <div class="card">
+          <div class="card-hdr">
+            <span class="card-title" id="hw-exp-candle-title">Position value</span>
+            <span class="card-sub">Monthly OHLC of position value · dotted = ±1σ</span>
+          </div>
+          <div class="card-body">
+            <div id="hw-exp-candle-msg" class="kpi-sub"></div>
+            <div class="chart-wrap"><canvas id="hw-exp-candle-chart"></canvas></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-hdr">
+            <span class="card-title" id="hw-exp-change-title">Monthly Price Change</span>
+            <span class="card-sub">MoM % change · dotted = −1σ</span>
+          </div>
+          <div class="card-body">
+            <div class="chart-wrap"><canvas id="hw-exp-change-chart"></canvas></div>
+          </div>
+        </div>
+      </div>
+
+      <div style="text-align:right;">
+        <button onclick="hwGoToStep('recommendation')" style="padding:6px 16px;border:none;border-radius:6px;background:var(--p03);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Next: Recommendation &gt;</button>
+      </div>
+    </div>
+
+    <!-- Step 2 — Recommendation (F39 Phase 3) -->
+    <div id="hw-step-recommendation" style="display:none;">
+      <div id="hw-rec-instrument-select" style="margin-bottom:6px;"></div>
+      <!-- Hedge Advisor — original agent reasoning screen (moved from the retired #page-hedge-advisor) -->
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center;">
+        <div class="page-sub" style="flex:1;min-width:240px;">7-agent reasoning chain — regime, technicals, sentiment, allocation, volatility, goal, hedge (indicative)</div>
+        <div id="hw-rec-status"></div>
+        <button id="ha-skip-btn" class="ha-btn ha-btn--skip" onclick="haSkipToVerdict()" style="display:none">Skip to Verdict</button>
+      </div>
+      <div id="ha-loading" class="ha-loading" style="display:none">
+        <span class="ha-spinner"></span> Running reasoning chain...
+      </div>
+      <div id="ha-error" class="load-err" style="display:none"></div>
+
+      <div id="ha-results" style="display:none">
+        <div class="ha-timestamp" id="ha-timestamp"></div>
+
+        <div class="ha-steps-grid">
+        <div class="reasoning-step" id="ha-step-0" style="display:none;opacity:0">
+          <div class="reasoning-step-hdr">
+            <span class="reasoning-agent">REGIME ANALYST</span>
+            <span class="reasoning-verdict" id="ha-step-0-verdict" style="opacity:0;transform:scale(0)"></span>
+          </div>
+          <div class="reasoning-step-title">Market Regime Analysis</div>
+          <div class="reasoning-narrative" id="ha-step-0-narrative"></div>
+          <div class="reasoning-data" id="ha-step-0-data" style="opacity:0"></div>
+        </div>
+        <div class="reasoning-connector"></div>
+
+        <div class="reasoning-step" id="ha-step-1" style="display:none;opacity:0">
+          <div class="reasoning-step-hdr">
+            <span class="reasoning-agent">TECHNICAL ANALYST</span>
+            <span class="reasoning-verdict" id="ha-step-1-verdict" style="opacity:0;transform:scale(0)"></span>
+          </div>
+          <div class="reasoning-step-title">Technical Indicator Reading</div>
+          <div class="reasoning-narrative" id="ha-step-1-narrative"></div>
+          <div class="reasoning-data" id="ha-step-1-data" style="opacity:0"></div>
+        </div>
+        <div class="reasoning-connector"></div>
+
+        <div class="reasoning-step" id="ha-step-2" style="display:none;opacity:0">
+          <div class="reasoning-step-hdr">
+            <span class="reasoning-agent">SENTIMENT SCORER</span>
+            <span class="reasoning-verdict" id="ha-step-2-verdict" style="opacity:0;transform:scale(0)"></span>
+          </div>
+          <div class="reasoning-step-title">Sentiment Score Calculation</div>
+          <div class="reasoning-narrative" id="ha-step-2-narrative"></div>
+          <div class="reasoning-data" id="ha-step-2-data" style="opacity:0"></div>
+        </div>
+        <div class="reasoning-connector"></div>
+
+        <div class="reasoning-step" id="ha-step-3" style="display:none;opacity:0">
+          <div class="reasoning-step-hdr">
+            <span class="reasoning-agent">ALLOCATION ENGINE</span>
+            <span class="reasoning-verdict" id="ha-step-3-verdict" style="opacity:0;transform:scale(0)"></span>
+          </div>
+          <div class="reasoning-step-title">Allocation Recommendation</div>
+          <div class="reasoning-narrative" id="ha-step-3-narrative"></div>
+          <div class="reasoning-data" id="ha-step-3-data" style="opacity:0"></div>
+        </div>
+        <div class="reasoning-connector"></div>
+
+        <div class="reasoning-step" id="ha-step-4" style="display:none;opacity:0">
+          <div class="reasoning-step-hdr">
+            <span class="reasoning-agent">VOLATILITY ASSESSOR</span>
+            <span class="reasoning-verdict" id="ha-step-4-verdict" style="opacity:0;transform:scale(0)"></span>
+          </div>
+          <div class="reasoning-step-title">Volatility &amp; Premium Assessment</div>
+          <div class="reasoning-narrative" id="ha-step-4-narrative"></div>
+          <div class="reasoning-data" id="ha-step-4-data" style="opacity:0"></div>
+        </div>
+        <div class="reasoning-step" id="ha-step-5" style="display:none;opacity:0">
+          <div class="reasoning-step-hdr">
+            <span class="reasoning-agent">GOAL ANALYST</span>
+            <span class="reasoning-verdict" id="ha-step-5-verdict" style="opacity:0;transform:scale(0)"></span>
+          </div>
+          <div class="reasoning-step-title">Goal-Relative Return Analysis</div>
+          <div class="reasoning-narrative" id="ha-step-5-narrative"></div>
+          <div class="reasoning-data" id="ha-step-5-data" style="opacity:0"></div>
+        </div>
+        </div><!-- /ha-steps-grid (6 analysis panels, one row) -->
+
+        <div id="hw-rec-advisor-row" style="display:flex;gap:12px;flex-wrap:wrap;align-items:stretch;margin-bottom:16px;">
+        <div class="reasoning-step" id="ha-step-6" style="display:none;opacity:0;flex:3 1 380px;max-height:260px;overflow:auto;font-size:11px;">
+          <div class="reasoning-step-hdr">
+            <span class="reasoning-agent">HEDGE ADVISOR</span>
+            <span class="reasoning-verdict" id="ha-step-6-verdict" style="display:none;opacity:0;transform:scale(0)"></span>
+          </div>
+          <div class="reasoning-step-title">Hedge Recommendation</div>
+          <div class="reasoning-narrative" id="ha-step-6-narrative"></div>
+          <div class="reasoning-data" id="ha-step-6-data" style="opacity:0"></div>
+        </div>
+        <!-- Recommendation / Confidence / Spot / Data source / Call sell / Put buy panels (same row) -->
+        <div id="hw-rec-detail" style="display:contents;"></div>
+        </div><!-- /hw-rec-advisor-row -->
+        <div id="hw-rec-note" class="kpi-sub" style="margin-bottom:16px;"></div>
+      </div>
+      <div id="hw-rec-selection-table" class="kpi" style="margin-bottom:16px;"></div>
+      <div style="display:flex;justify-content:space-between;">
+        <button id="hw-rec-back-btn" class="hw-nav-btn hw-secondary" onclick="hwGoToStep('exposure')">&lt; Back: Exposure</button>
+        <button id="hw-rec-next-btn" class="hw-nav-btn" onclick="hwGoToStep('whatif')">Next: What-if &gt;</button>
+      </div>
+    </div>
+
+    <!-- Step 3 — What-if (F39 Phase 3) -->
+    <div id="hw-step-whatif" style="display:none;">
+      <div id="hw-wi-empty" class="kpi" style="display:none;margin-bottom:16px;"></div>
+      <div id="hw-wi-content">
+        <div id="hw-wi-status" class="kpi-sub" style="margin-bottom:8px;"></div>
+        <!-- Single top row: coverage · max drawdown · monthly cost · equity leg · margin impact -->
+        <div style="display:flex;gap:12px;flex-wrap:nowrap;align-items:stretch;overflow-x:auto;margin-bottom:12px;">
+          <div id="hw-wi-coverage-slider" class="kpi" style="flex:0 0 auto;">
+            <div class="kpi-label">Coverage (duration fixed at 1y)</div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="kpi-sub">0%</span>
+              <input type="range" id="hw-wi-coverage-input" min="0" max="100" step="5" value="50" style="width:140px;" oninput="hwSetCoverage(this.value)">
+              <span class="kpi-sub">100%</span>
+              <strong id="hw-wi-coverage-label" style="font-family:var(--fm);">50%</strong>
+            </div>
+          </div>
+          <div id="hw-wi-aggregates" style="display:flex;gap:12px;flex-wrap:nowrap;"></div>
+          <div id="hw-wi-equity-leg" class="kpi" style="flex:1 1 280px;min-width:240px;"></div>
+          <div class="kpi" style="flex:0 0 auto;">
+            <div id="hw-wi-margin-impact"></div>
+            <span id="hw-wi-live-badge"></span>
+          </div>
+        </div>
+        <div id="hw-wi-scenario-tabs" style="margin-bottom:12px;"></div>
+        <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:16px;">
+          <div class="kpi" style="flex:1;min-width:300px;">
+            <div class="chart-title">Portfolio payoff (hedged vs unhedged)</div>
+            <div class="chart-wrap"><canvas id="hw-wi-payoff-chart"></canvas></div>
+          </div>
+          <div class="kpi" style="flex:1;min-width:300px;">
+            <div class="chart-title">Equity-leg payoff at expiry</div>
+            <div class="chart-wrap"><canvas id="hw-wi-equity-payoff-chart"></canvas></div>
+          </div>
+        </div>
+        <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:16px;">
+          <div class="kpi" style="flex:1;min-width:300px;">
+            <div class="kpi-label">Scenarios <span class="kpi-sub">cost: <span id="hw-wi-cost-display">—</span></span></div>
+            <div id="hw-wi-scenario-table"></div>
+          </div>
+          <div class="kpi" style="flex:1;min-width:300px;">
+            <div class="kpi-label">Stress</div>
+            <div id="hw-wi-stress-table"></div>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;">
+        <button id="hw-wi-back-btn" class="hw-nav-btn hw-secondary" onclick="hwGoToStep('recommendation')">&lt; Back: Recommendation</button>
+        <button id="hw-wi-next-btn" class="hw-nav-btn" onclick="hwGoToStep('save')">Next: Save &gt;</button>
+      </div>
+    </div>
+
+    <!-- Step 4 — Save + history (F39 Phase 3) -->
+    <div id="hw-step-save" style="display:none;">
+      <div id="hw-save-summary"></div>
+      <!-- How this hedge is helping: before/after at monthly -1σ/-2σ/-3σ -->
+      <div class="kpi" style="margin-bottom:16px;">
+        <div class="chart-title">How this hedge helps (monthly -1σ / -2σ / -3σ move)</div>
+        <div id="hw-save-impact-table"></div>
+        <div id="hw-save-impact-chart-title" class="kpi-label" style="margin-top:8px;"></div>
+        <div class="chart-wrap" style="margin-top:8px;"><canvas id="hw-save-impact-chart"></canvas></div>
+        <div id="hw-save-impact-note" class="kpi-sub" style="opacity:.7;margin-top:4px;"></div>
+      </div>
+      <div class="kpi" style="margin-bottom:16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <button id="hw-save-btn" class="hw-nav-btn" onclick="hwSave()">Save Hedge Plan</button>
+        <span id="hw-save-status" class="kpi-sub"></span>
+      </div>
+      <div id="hw-save-history-table" class="kpi" style="margin-bottom:16px;"></div>
+      <div id="hw-save-history-note" class="kpi-sub" style="opacity:.7;margin:-8px 0 16px;"></div>
+      <div style="display:flex;justify-content:space-between;">
+        <button id="hw-save-back-btn" class="hw-nav-btn hw-secondary" onclick="hwGoToStep('whatif')">&lt; Back: What-if</button>
+      </div>
+    </div>
+  </div>
 
   <!-- ═══════════════════════════════════════════════
        EQUITY SCENARIOS (Feature 27)
@@ -1274,107 +1370,478 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
   </div>
 
   <!-- ═══════════════════════════════════════════════
-       HEDGE ADVISOR — Agent Reasoning (Feature 31 Phase 2)
+       STUDY — Rolling BANKNIFTY Futures Backtest
   ════════════════════════════════════════════════ -->
-  <div class="section" id="page-hedge-advisor">
+  <div class="section" id="page-study">
     <div class="page-hdr">
       <div>
-        <div class="page-title">Hedge Advisor</div>
-        <div class="page-sub">6-agent reasoning chain — regime, technicals, sentiment, allocation, volatility, hedge (indicative)</div>
+        <div class="page-title">Study — Rolling Index Futures</div>
+        <div class="page-sub">Quarterly futures portfolio from 1 Jan 2025 · Tiered basis (0.3%/0.7%/1.1%) · Sell at spot · Monthly roll</div>
       </div>
-      <div class="ha-controls">
-        <select id="ha-instrument-select" class="ha-select" onchange="haAnalyse()"></select>
-        <button id="ha-analyse-btn" class="ha-btn" onclick="haAnalyse()">Analyse</button>
-        <button id="ha-skip-btn" class="ha-btn ha-btn--skip" onclick="haSkipToVerdict()" style="display:none">Skip to Verdict</button>
+      <span class="phase-tag p02">Backtest</span>
+    </div>
+
+    <div id="study-loading" style="color:var(--t3);font-size:13px;padding:12px 0;font-family:var(--fm)"></div>
+    <div id="study-error" style="display:none;font-size:13px;padding:10px 14px;border-radius:6px;background:rgba(220,38,38,.08);color:#dc2626;margin-bottom:16px"></div>
+
+    <!-- BANKNIFTY KPI strip -->
+    <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px;font-family:var(--fm)">BANKNIFTY</div>
+    <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:20px">
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-pnl-BANKNIFTY"><div class="kpi-val">—</div><div class="kpi-sub">total P&L</div></div>
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-protected-BANKNIFTY"><div class="kpi-val" style="color:#16a34a">—</div><div class="kpi-sub">RITA Protected</div></div>
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-avg-BANKNIFTY"><div class="kpi-val">—</div><div class="kpi-sub">avg P&L per contract</div></div>
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-downside-BANKNIFTY"><div class="kpi-val" style="color:#dc2626">—</div><div class="kpi-sub">Qtr Downside (1σ)</div></div>
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-probability-BANKNIFTY"><div class="kpi-val" style="color:#16a34a">—</div><div class="kpi-sub">Hist. Probability</div></div>
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-breaches-BANKNIFTY"><div class="kpi-val">—</div><div class="kpi-sub">quarters breached VaR</div></div>
+    </div>
+
+    <!-- NIFTY KPI strip -->
+    <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px;font-family:var(--fm)">NIFTY</div>
+    <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:20px">
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-pnl-NIFTY"><div class="kpi-val">—</div><div class="kpi-sub">total P&L</div></div>
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-protected-NIFTY"><div class="kpi-val" style="color:#16a34a">—</div><div class="kpi-sub">RITA Protected</div></div>
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-avg-NIFTY"><div class="kpi-val">—</div><div class="kpi-sub">avg P&L per contract</div></div>
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-downside-NIFTY"><div class="kpi-val" style="color:#dc2626">—</div><div class="kpi-sub">Qtr Downside (1σ)</div></div>
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-probability-NIFTY"><div class="kpi-val" style="color:#16a34a">—</div><div class="kpi-sub">Hist. Probability</div></div>
+      <div class="card" style="text-align:center;padding:16px" id="study-kpi-breaches-NIFTY"><div class="kpi-val">—</div><div class="kpi-sub">quarters breached VaR</div></div>
+    </div>
+
+    <!-- Quarterly Summaries — side by side -->
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
+      <div class="card" style="padding:0;overflow:hidden">
+        <div class="card-hdr">
+          <span class="card-title">BANKNIFTY — Quarterly Risk</span>
+        </div>
+        <div class="tbl-wrap">
+          <table style="width:100%;border-collapse:collapse;font-size:12px">
+            <thead style="background:var(--surface)">
+              <tr style="font-size:10px;color:#64748b;border-bottom:2px solid rgba(0,0,0,.08);text-transform:uppercase;letter-spacing:.04em">
+                <th style="padding:8px 8px;text-align:left;font-weight:700">Qtr</th>
+                <th style="padding:8px 8px;text-align:left;font-weight:700">Return</th>
+                <th style="padding:8px 8px;text-align:left;font-weight:700">Hedged</th>
+                <th style="padding:8px 8px;text-align:left;font-weight:700">VaR</th>
+                <th style="padding:8px 8px;text-align:left;font-weight:700">Prob</th>
+                <th style="padding:8px 8px;text-align:center;font-weight:700">Status</th>
+              </tr>
+            </thead>
+            <tbody id="study-quarter-body-BANKNIFTY"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card" style="padding:0;overflow:hidden">
+        <div class="card-hdr">
+          <span class="card-title">NIFTY — Quarterly Risk</span>
+        </div>
+        <div class="tbl-wrap">
+          <table style="width:100%;border-collapse:collapse;font-size:12px">
+            <thead style="background:var(--surface)">
+              <tr style="font-size:10px;color:#64748b;border-bottom:2px solid rgba(0,0,0,.08);text-transform:uppercase;letter-spacing:.04em">
+                <th style="padding:8px 8px;text-align:left;font-weight:700">Qtr</th>
+                <th style="padding:8px 8px;text-align:left;font-weight:700">Return</th>
+                <th style="padding:8px 8px;text-align:left;font-weight:700">Hedged</th>
+                <th style="padding:8px 8px;text-align:left;font-weight:700">VaR</th>
+                <th style="padding:8px 8px;text-align:left;font-weight:700">Prob</th>
+                <th style="padding:8px 8px;text-align:center;font-weight:700">Status</th>
+              </tr>
+            </thead>
+            <tbody id="study-quarter-body-NIFTY"></tbody>
+          </table>
+        </div>
       </div>
     </div>
 
-    <div id="ha-loading" class="ha-loading" style="display:none">
-      <span class="ha-spinner"></span> Running reasoning chain...
+    <!-- Cumulative P&L charts — side by side -->
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
+      <div class="card">
+        <div class="card-hdr">
+          <span class="card-title">BANKNIFTY — Actual vs Hedged P&L</span>
+        </div>
+        <div style="height:260px;position:relative"><canvas id="study-cum-chart-BANKNIFTY"></canvas></div>
+      </div>
+      <div class="card">
+        <div class="card-hdr">
+          <span class="card-title">NIFTY — Actual vs Hedged P&L</span>
+        </div>
+        <div style="height:260px;position:relative"><canvas id="study-cum-chart-NIFTY"></canvas></div>
+      </div>
     </div>
-    <div id="ha-error" class="load-err" style="display:none"></div>
 
-    <div id="ha-results" style="display:none">
-      <div class="ha-timestamp" id="ha-timestamp"></div>
+    <!-- Hedge highlight legend -->
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;font-family:var(--fm);font-size:11px;color:var(--t3)">
+      <span><span style="display:inline-block;width:12px;height:12px;background:rgba(22,163,74,.08);border-left:3px solid #16a34a;border-radius:2px;margin-right:4px;vertical-align:middle"></span>RITA hedge triggered — saved points vs unhedged</span>
+    </div>
 
-      <div class="ha-steps-grid">
-      <div class="reasoning-step" id="ha-step-0" style="display:none;opacity:0">
-        <div class="reasoning-step-hdr">
-          <span class="reasoning-agent">REGIME ANALYST</span>
-          <span class="reasoning-verdict" id="ha-step-0-verdict" style="opacity:0;transform:scale(0)"></span>
+    <!-- Contracts detail tables — side by side -->
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
+      <div class="card" style="padding:0;overflow:hidden">
+        <div class="card-hdr">
+          <span class="card-title">BANKNIFTY — Contracts</span>
+          <span class="card-sub">tiered basis · sell at spot</span>
         </div>
-        <div class="reasoning-step-title">Market Regime Analysis</div>
-        <div class="reasoning-narrative" id="ha-step-0-narrative"></div>
-        <div class="reasoning-data" id="ha-step-0-data" style="opacity:0"></div>
-      </div>
-      <div class="reasoning-connector"></div>
-
-      <div class="reasoning-step" id="ha-step-1" style="display:none;opacity:0">
-        <div class="reasoning-step-hdr">
-          <span class="reasoning-agent">TECHNICAL ANALYST</span>
-          <span class="reasoning-verdict" id="ha-step-1-verdict" style="opacity:0;transform:scale(0)"></span>
-        </div>
-        <div class="reasoning-step-title">Technical Indicator Reading</div>
-        <div class="reasoning-narrative" id="ha-step-1-narrative"></div>
-        <div class="reasoning-data" id="ha-step-1-data" style="opacity:0"></div>
-      </div>
-      <div class="reasoning-connector"></div>
-
-      <div class="reasoning-step" id="ha-step-2" style="display:none;opacity:0">
-        <div class="reasoning-step-hdr">
-          <span class="reasoning-agent">SENTIMENT SCORER</span>
-          <span class="reasoning-verdict" id="ha-step-2-verdict" style="opacity:0;transform:scale(0)"></span>
-        </div>
-        <div class="reasoning-step-title">Sentiment Score Calculation</div>
-        <div class="reasoning-narrative" id="ha-step-2-narrative"></div>
-        <div class="reasoning-data" id="ha-step-2-data" style="opacity:0"></div>
-      </div>
-      <div class="reasoning-connector"></div>
-
-      <div class="reasoning-step" id="ha-step-3" style="display:none;opacity:0">
-        <div class="reasoning-step-hdr">
-          <span class="reasoning-agent">ALLOCATION ENGINE</span>
-          <span class="reasoning-verdict" id="ha-step-3-verdict" style="opacity:0;transform:scale(0)"></span>
-        </div>
-        <div class="reasoning-step-title">Allocation Recommendation</div>
-        <div class="reasoning-narrative" id="ha-step-3-narrative"></div>
-        <div class="reasoning-data" id="ha-step-3-data" style="opacity:0"></div>
-      </div>
-      <div class="reasoning-connector"></div>
-
-      <div class="reasoning-step" id="ha-step-4" style="display:none;opacity:0">
-        <div class="reasoning-step-hdr">
-          <span class="reasoning-agent">VOLATILITY ASSESSOR</span>
-          <span class="reasoning-verdict" id="ha-step-4-verdict" style="opacity:0;transform:scale(0)"></span>
-        </div>
-        <div class="reasoning-step-title">Volatility &amp; Premium Assessment</div>
-        <div class="reasoning-narrative" id="ha-step-4-narrative"></div>
-        <div class="reasoning-data" id="ha-step-4-data" style="opacity:0"></div>
-      </div>
-      <div class="reasoning-connector"></div>
-
-      <div class="reasoning-step" id="ha-step-5" style="display:none;opacity:0">
-        <div class="reasoning-step-hdr">
-          <span class="reasoning-agent">HEDGE ADVISOR</span>
-          <span class="reasoning-verdict" id="ha-step-5-verdict" style="opacity:0;transform:scale(0)"></span>
-        </div>
-        <div class="reasoning-step-title">Hedge Recommendation</div>
-        <div class="reasoning-narrative" id="ha-step-5-narrative"></div>
-        <div class="reasoning-data" id="ha-step-5-data" style="opacity:0"></div>
-      </div>
-      </div><!-- /ha-steps-grid -->
-
-      <div class="ha-chart-section">
-        <div class="chart-wrap">
-          <div class="chart-title">Payoff Comparison (indicative)</div>
-          <canvas id="ha-payoff-chart" height="200"></canvas>
+        <div class="tbl-wrap" style="max-height:400px">
+          <table style="width:100%;border-collapse:collapse;font-size:12px">
+            <thead style="position:sticky;top:0;z-index:1;background:var(--surface)">
+              <tr style="font-size:10px;color:#64748b;border-bottom:2px solid rgba(0,0,0,.08);text-transform:uppercase;letter-spacing:.04em">
+                <th style="padding:7px 8px;text-align:left;font-weight:700">Contract</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">Buy</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">Spot</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">Price</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">Sell</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">P&L</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">%</th>
+                <th style="padding:7px 8px;text-align:center;font-weight:700">Status</th>
+              </tr>
+            </thead>
+            <tbody id="study-contracts-body-BANKNIFTY"></tbody>
+          </table>
         </div>
       </div>
-
-      <div class="ha-final-section">
-        <div class="reasoning-final-verdict" id="ha-final-verdict"></div>
-        <div class="ha-confidence" id="ha-confidence"></div>
+      <div class="card" style="padding:0;overflow:hidden">
+        <div class="card-hdr">
+          <span class="card-title">NIFTY — Contracts</span>
+          <span class="card-sub">tiered basis · sell at spot</span>
+        </div>
+        <div class="tbl-wrap" style="max-height:400px">
+          <table style="width:100%;border-collapse:collapse;font-size:12px">
+            <thead style="position:sticky;top:0;z-index:1;background:var(--surface)">
+              <tr style="font-size:10px;color:#64748b;border-bottom:2px solid rgba(0,0,0,.08);text-transform:uppercase;letter-spacing:.04em">
+                <th style="padding:7px 8px;text-align:left;font-weight:700">Contract</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">Buy</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">Spot</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">Price</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">Sell</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">P&L</th>
+                <th style="padding:7px 8px;text-align:left;font-weight:700">%</th>
+                <th style="padding:7px 8px;text-align:center;font-weight:700">Status</th>
+              </tr>
+            </thead>
+            <tbody id="study-contracts-body-NIFTY"></tbody>
+          </table>
+        </div>
       </div>
+    </div>
+  </div>
+
+  <!-- ── Experiment — Nifty Options Strangle Backtest ────────── -->
+  <style>.exp-tab-btn.active{background:var(--p02) !important;color:#fff !important;border-color:var(--p02) !important}</style>
+  <div class="section" id="page-experiment">
+    <div class="page-hdr">
+      <div>
+        <div class="page-title">Experiment — Nifty Options Strangle</div>
+        <div class="page-sub">Daily 100-pt OTM Call + Put · Real NSE prices (BSM fallback) · Delta-neutral lots · Jan 2021 → today</div>
+      </div>
+      <span class="phase-tag p02">Backtest</span>
+    </div>
+
+    <div id="exp-loading" style="color:var(--t3);font-size:13px;padding:12px 0;font-family:var(--fm)"></div>
+    <div id="exp-error" style="display:none;font-size:13px;padding:10px 14px;border-radius:6px;background:rgba(220,38,38,.08);color:#dc2626;margin-bottom:16px"></div>
+
+    <!-- Config inputs + actions -->
+    <div style="display:flex;align-items:center;gap:16px;margin-bottom:20px;flex-wrap:wrap">
+      <div style="display:flex;align-items:center;gap:6px">
+        <label style="font-size:12px;color:var(--t3);font-family:var(--fm)">Capital ₹</label>
+        <input id="exp-capital" type="number" value="15000" min="1000" max="10000000" step="1000" style="width:90px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:var(--fm);font-size:13px;background:var(--surface);color:var(--text)">
+      </div>
+      <div style="display:flex;align-items:center;gap:6px">
+        <label style="font-size:12px;color:var(--t3);font-family:var(--fm)">Target %</label>
+        <input id="exp-target" type="number" value="15" min="1" max="50" step="1" style="width:60px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:var(--fm);font-size:13px;background:var(--surface);color:var(--text)">
+      </div>
+      <div style="display:flex;align-items:center;gap:6px">
+        <label style="font-size:12px;color:var(--t3);font-family:var(--fm)">Stop-Loss %</label>
+        <input id="exp-sl" type="number" value="5" min="1" max="30" step="1" style="width:60px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:var(--fm);font-size:13px;background:var(--surface);color:var(--text)">
+      </div>
+      <button onclick="loadExperiment()" style="padding:6px 16px;border:none;border-radius:6px;background:var(--p02);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Run Backtest</button>
+      <div style="margin-left:auto;display:flex;align-items:center;gap:8px">
+        <button onclick="fetchExpData()" style="padding:6px 14px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-family:var(--fm);font-size:11px;cursor:pointer">Refresh Kite Data</button>
+        <span id="exp-fetch-status" style="font-size:11px;color:var(--t3);font-family:var(--fm)"></span>
+      </div>
+    </div>
+
+    <!-- KPI row -->
+    <div style="display:flex;gap:10px;overflow-x:auto;margin-bottom:20px;padding-bottom:4px">
+      <div class="card" style="flex:1 1 0;min-width:100px;text-align:center;padding:12px" id="exp-kpi-capital"><div class="kpi-val">₹15,000</div><div class="kpi-sub">starting capital</div></div>
+      <div class="card" style="flex:1 1 0;min-width:100px;text-align:center;padding:12px" id="exp-kpi-pnl"><div class="kpi-val">—</div><div class="kpi-sub">total P&L</div></div>
+      <div class="card" style="flex:1 1 0;min-width:100px;text-align:center;padding:12px" id="exp-kpi-final"><div class="kpi-val">—</div><div class="kpi-sub">final value</div></div>
+      <div class="card" style="flex:1 1 0;min-width:100px;text-align:center;padding:12px" id="exp-kpi-return"><div class="kpi-val">—</div><div class="kpi-sub">return on capital</div></div>
+      <div class="card" style="flex:1 1 0;min-width:100px;text-align:center;padding:12px" id="exp-kpi-winrate"><div class="kpi-val">—</div><div class="kpi-sub">win rate</div></div>
+      <div class="card" style="flex:1 1 0;min-width:100px;text-align:center;padding:12px" id="exp-kpi-trades"><div class="kpi-val">—</div><div class="kpi-sub">total trades</div></div>
+      <div class="card" style="flex:1 1 0;min-width:100px;text-align:center;padding:12px" id="exp-kpi-avg"><div class="kpi-val">—</div><div class="kpi-sub">avg per trade</div></div>
+      <div class="card" style="flex:1 1 0;min-width:100px;text-align:center;padding:12px" id="exp-kpi-target"><div class="kpi-val">—</div><div class="kpi-sub">target hits</div></div>
+      <div class="card" style="flex:1 1 0;min-width:100px;text-align:center;padding:12px" id="exp-kpi-sl"><div class="kpi-val">—</div><div class="kpi-sub">stop-loss hits</div></div>
+      <div class="card" style="flex:1 1 0;min-width:100px;text-align:center;padding:12px" id="exp-kpi-source"><div class="kpi-val">—</div><div class="kpi-sub">real price coverage</div></div>
+    </div>
+
+    <!-- Cumulative P&L chart -->
+    <div class="card" style="margin-bottom:20px">
+      <div class="card-hdr">
+        <span class="card-title">Cumulative P&L</span>
+      </div>
+      <div style="height:260px;position:relative"><canvas id="exp-cum-chart"></canvas></div>
+    </div>
+
+    <!-- Daily entries table -->
+    <div class="card" style="padding:0;overflow:hidden">
+      <div class="card-hdr" style="flex-wrap:wrap;gap:8px">
+        <span class="card-title">Daily Entry / Exit Log</span>
+        <div style="display:flex;gap:4px;margin-left:auto">
+          <button class="exp-tab-btn active" data-tab="backtest" onclick="switchExpTab('backtest')" style="padding:4px 12px;border:1px solid var(--border);border-radius:100px;background:var(--surface);color:var(--text);font-family:var(--fm);font-size:11px;font-weight:600;cursor:pointer">Run Backtest</button>
+          <button class="exp-tab-btn" data-tab="valid" onclick="switchExpTab('valid')" style="padding:4px 12px;border:1px solid var(--border);border-radius:100px;background:var(--surface);color:var(--text);font-family:var(--fm);font-size:11px;font-weight:600;cursor:pointer">Valid Contracts</button>
+        </div>
+      </div>
+      <div style="padding:0 16px 4px;font-size:11px;color:var(--t3);font-family:var(--fm)">entry at open · exit at close or T/SL · <span style="background:rgba(37,99,235,.1);color:#2563eb;padding:1px 5px;border-radius:100px;font-size:9px;font-weight:700">NSE</span> = real price · <span style="background:rgba(245,158,11,.1);color:#d97706;padding:1px 5px;border-radius:100px;font-size:9px;font-weight:700">BSM</span> = estimate</div>
+      <div class="tbl-wrap" style="max-height:400px">
+        <table style="width:100%;border-collapse:collapse;font-size:12px">
+          <thead style="position:sticky;top:0;z-index:1;background:var(--surface)">
+            <tr style="font-size:10px;color:#64748b;border-bottom:2px solid rgba(0,0,0,.08);text-transform:uppercase;letter-spacing:.04em">
+              <th style="padding:7px 8px;text-align:left;font-weight:700">Date</th>
+              <th style="padding:7px 8px;text-align:left;font-weight:700">Nifty</th>
+              <th style="padding:7px 8px;text-align:left;font-weight:700">Call</th>
+              <th style="padding:7px 8px;text-align:left;font-weight:700">Put</th>
+              <th style="padding:7px 8px;text-align:left;font-weight:700">Lots</th>
+              <th style="padding:7px 8px;text-align:right;font-weight:700">Lot Sz</th>
+              <th style="padding:7px 8px;text-align:left;font-weight:700">IV</th>
+              <th style="padding:7px 8px;text-align:right;font-weight:700">Entry</th>
+              <th style="padding:7px 8px;text-align:right;font-weight:700">Exit</th>
+              <th style="padding:7px 8px;text-align:right;font-weight:700">CE P&L</th>
+              <th style="padding:7px 8px;text-align:right;font-weight:700">PE P&L</th>
+              <th style="padding:7px 8px;text-align:center;font-weight:700">Winner</th>
+              <th style="padding:7px 8px;text-align:right;font-weight:700">Day P&L</th>
+              <th style="padding:7px 8px;text-align:right;font-weight:700">Trigger</th>
+              <th style="padding:7px 8px;text-align:right;font-weight:700">Cum P&L</th>
+              <th style="padding:7px 8px;text-align:center;font-weight:700">Exit</th>
+              <th style="padding:7px 8px;text-align:center;font-weight:700">Src</th>
+            </tr>
+          </thead>
+          <tbody id="exp-table-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Trade Analysis (F42) — live Kite orders/trades/positions ────────── -->
+  <div class="section" id="page-trade-analysis">
+    <div class="page-hdr">
+      <div>
+        <div class="page-title">Trade Analysis</div>
+        <div class="page-sub" id="ta-asof">—</div>
+      </div>
+      <span class="phase-tag p02">Live</span>
+    </div>
+
+    <div id="ta-status-banner" style="display:none;font-size:13px;padding:10px 14px;border-radius:6px;background:rgba(220,38,38,.08);color:#dc2626;margin-bottom:12px"></div>
+    <div id="ta-history-note" class="kpi-sub" style="margin-bottom:12px"></div>
+
+    <div style="display:flex;align-items:center;gap:14px;margin-bottom:16px;flex-wrap:wrap">
+      <select id="ta-und-select" onchange="taSetUnderlying(this.value)" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:var(--fm);font-size:12px;background:var(--surface);color:var(--text)">
+        <option value="ALL">All underlyings</option><option value="NIFTY">NIFTY</option><option value="BANKNIFTY">BANKNIFTY</option>
+      </select>
+      <select id="ta-month-select" onchange="taSetExpiryMonth(this.value)" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:var(--fm);font-size:12px;background:var(--surface);color:var(--text)">
+        <option value="">All expiries</option>
+      </select>
+      <label style="font-size:12px;color:var(--t3);font-family:var(--fm);display:flex;align-items:center;gap:5px"><input type="checkbox" id="ta-include-closed" checked onchange="taSetIncludeClosed(this.checked)"> Show closed (flat) positions</label>
+      <button id="ta-refresh-btn" onclick="taRefresh()" style="padding:6px 16px;border:none;border-radius:6px;background:var(--p02);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Refresh</button>
+    </div>
+
+    <!-- F42 P5: shown on EVERY tab while the synthetic sample is loaded -->
+    <div id="ta-sample-banner" role="status" style="display:none;font-size:13px;padding:10px 14px;border-radius:6px;background:rgba(217,119,6,.10);color:#b45309;margin-bottom:12px">
+      <span id="ta-sample-banner-text"></span>
+      <button id="ta-sample-remove-btn" onclick="taSampleRemove()" style="margin-left:10px;padding:5px 12px;border:1px solid #b45309;border-radius:6px;background:transparent;color:#b45309;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Remove sample data</button>
+      <button id="ta-sample-own-btn" onclick="taSampleRemove().then(function (ok) { if (ok) taSwitchTab('import'); })" style="margin-left:6px;padding:5px 12px;border:none;border-radius:6px;background:var(--p02);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Remove sample and import my own files</button>
+    </div>
+    <div id="ta-tabs" role="tablist" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px">
+      <button class="ta-tab-btn" data-ta-tabbtn="behaviour" onclick="taSwitchTab('behaviour')">Behaviour</button>
+      <button class="ta-tab-btn" data-ta-tabbtn="market" onclick="taSwitchTab('market')">Market &amp; P&amp;L</button>
+      <button class="ta-tab-btn" data-ta-tabbtn="suggestions" onclick="taSwitchTab('suggestions')">Suggestions</button>
+      <button class="ta-tab-btn" data-ta-tabbtn="import" onclick="taSwitchTab('import')">Import</button>
+      <button class="ta-tab-btn" data-ta-tabbtn="live" onclick="taSwitchTab('live')">Live Kite</button>
+    </div>
+    <div data-ta-tab="live" style="display:none">
+    <details id="ta-live-details" style="margin-bottom:16px"><summary style="cursor:pointer;font-size:13px;font-weight:700;padding:8px 0">Live Kite feed — today's orders, trades &amp; positions <span id="ta-live-state" class="kpi-sub" style="font-weight:400;margin-left:8px"></span></summary>
+    <div class="kpi-row c4"><div class="kpi"><div class="kpi-label">Orders</div><div class="kpi-value" id="ta-kpi-orders">—</div></div><div class="kpi"><div class="kpi-label">Trades</div><div class="kpi-value" id="ta-kpi-trades">—</div></div><div class="kpi"><div class="kpi-label">Lots traded</div><div class="kpi-value" id="ta-kpi-lots">—</div></div><div class="kpi"><div class="kpi-label">Open positions</div><div class="kpi-value" id="ta-kpi-open-pos">—</div></div><div class="kpi"><div class="kpi-label">Round trips</div><div class="kpi-value" id="ta-kpi-roundtrips">—</div></div><div class="kpi"><div class="kpi-label">Net P&amp;L</div><div class="kpi-value" id="ta-kpi-net-pnl">—</div></div><div class="kpi"><div class="kpi-label">Realised</div><div class="kpi-value" id="ta-kpi-realised">—</div></div><div class="kpi"><div class="kpi-label">Unrealised</div><div class="kpi-value" id="ta-kpi-unrealised">—</div></div></div>
+
+    <div class="kpi" style="margin-bottom:16px"><div class="kpi-label">By expiry</div>
+      <div class="tbl-wrap" style="max-height:200px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Expiry</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Trades</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Orders</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Net qty</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Open legs</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">P&amp;L</th></tr></thead><tbody id="ta-expiry-body"></tbody></table></div>
+    </div>
+    <div class="kpi" style="margin-bottom:16px"><div class="kpi-label">Positions</div>
+      <div class="tbl-wrap" style="max-height:200px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Symbol</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Side</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Net qty</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Lots</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Avg</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">LTP</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">P&amp;L</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">M2M</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Realised</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Unrealised</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Product</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Underlying</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Expiry</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Strike</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Type</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Lot size</th></tr></thead><tbody id="ta-positions-body"></tbody></table></div>
+    </div>
+    <div class="kpi" style="margin-bottom:16px"><div class="kpi-label">Trades</div>
+      <div class="tbl-wrap" style="max-height:200px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Time</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Symbol</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Side</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Qty</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Lots</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Price</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Trade id</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Order id</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Underlying</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Expiry</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Strike</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Type</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Lot size</th></tr></thead><tbody id="ta-trades-body"></tbody></table></div>
+    </div>
+    <div class="kpi" style="margin-bottom:16px"><div class="kpi-label">Orders</div>
+      <div class="tbl-wrap" style="max-height:200px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Time</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Symbol</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Side</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Status</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Qty</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Filled</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Pending</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Lots</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Avg</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Order type</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Product</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Underlying</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Expiry</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Strike</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Type</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Lot size</th></tr></thead><tbody id="ta-orders-body"></tbody></table></div>
+    </div>
+
+    <div class="kpi-sub" id="ta-snapshot-info" style="margin-bottom:6px"></div>
+    <div class="kpi-sub" id="ta-excluded-note" style="margin-bottom:16px"></div>
+    </details>
+    </div><!-- /live tab -->
+
+    <div data-ta-tab="import" style="display:none">
+    <!-- ── F42 P5: bundled synthetic sample (only offered when you have no imported data) ── -->
+    <div class="kpi" id="ta-imp-sample-card" style="display:none;margin-bottom:16px"><div class="kpi-label">No Console files yet? See the page with sample data</div>
+      <div class="kpi-sub" style="margin-bottom:8px">Loads about 350 synthetic NIFTY/BANKNIFTY option fills (80 closed trades), a P&amp;L sheet and a ledger into YOUR account so every panel has something to show. A point-in-time snapshot (1 Jul to 18 Sep 2026): with "Include expiry estimate" on it shows 83 closed trades, 38 wins / 45 losses, net about -43.4k after charges; measured only it is 80 trades, 36 / 44, net about -44.9k. Clearly labelled; remove any time.</div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <button id="ta-imp-sample-btn" onclick="taSampleLoad()" disabled style="padding:6px 16px;border:none;border-radius:6px;background:var(--p02);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Load sample data</button>
+        <span id="ta-imp-sample-note" class="kpi-sub"></span>
+      </div>
+    </div>
+    <!-- ── Console import (F42 Phase 2) — personal data, per user ─────────── -->
+    <div class="kpi" style="margin-bottom:16px"><div class="kpi-label">Import Zerodha Console files</div>
+      <div class="kpi-sub" style="margin-bottom:8px">Tradebook CSV, P&amp;L XLSX/CSV, Ledger CSV. Parsed in memory; never persisted to our storage as files. Stored per user; re-importing adds nothing twice.</div>
+      <div id="ta-imp-banner" style="display:none;font-size:13px;padding:10px 14px;border-radius:6px;background:rgba(220,38,38,.08);color:#dc2626;margin-bottom:12px"></div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+        <label style="font-size:12px;color:var(--t3);font-family:var(--fm)"><input type="file" id="ta-imp-file" multiple accept=".csv,.xlsx" onchange="taImpFilesChosen(this.files)"></label>
+        <button id="ta-imp-upload-btn" onclick="taImpUpload()" disabled style="padding:6px 16px;border:none;border-radius:6px;background:var(--p02);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Upload</button>
+        <button onclick="taImpRefresh()" style="padding:6px 16px;border:none;border-radius:6px;background:var(--p02);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Refresh</button>
+        <button id="ta-imp-delete-btn" onclick="taImpDelete()" style="padding:6px 16px;border:1px solid #dc2626;border-radius:6px;background:transparent;color:#dc2626;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Delete my imported data</button>
+        <span id="ta-imp-progress" class="kpi-sub"></span>
+      </div>
+      <div id="ta-imp-chosen" class="kpi-sub" style="margin-bottom:10px">No files chosen</div>
+      <div class="tbl-wrap" style="max-height:200px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">File</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Kind</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Status</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Parsed</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Inserted</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Duplicates</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Rejected</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Period</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Messages</th></tr></thead><tbody id="ta-imp-result-body"></tbody></table></div>
+    </div>
+    <div class="kpi-row c3" style="margin-bottom:16px"><div class="kpi"><div class="kpi-label">First trade</div><div class="kpi-value" id="ta-imp-cov-first">—</div></div><div class="kpi"><div class="kpi-label">Last trade</div><div class="kpi-value" id="ta-imp-cov-last">—</div></div><div class="kpi"><div class="kpi-label">Trades imported</div><div class="kpi-value" id="ta-imp-cov-trades">—</div></div><div class="kpi"><div class="kpi-label">Trades in scope</div><div class="kpi-value" id="ta-imp-cov-inscope">—</div></div><div class="kpi"><div class="kpi-label">Ledger rows</div><div class="kpi-value" id="ta-imp-cov-ledger">—</div></div><div class="kpi"><div class="kpi-label">P&amp;L lines</div><div class="kpi-value" id="ta-imp-cov-pnl">—</div></div></div>
+    <div class="kpi" style="margin-bottom:16px"><div class="kpi-label">Last import per kind</div><div class="kpi-sub" id="ta-imp-last">—</div></div>
+    <div class="kpi" style="margin-bottom:16px"><div class="kpi-label">Import history</div>
+      <div class="tbl-wrap" style="max-height:200px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">When</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Kind</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">File</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Status</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Parsed</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Inserted</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Updated</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Duplicates</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Rejected</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Period</th></tr></thead><tbody id="ta-imp-runs-body"></tbody></table></div>
+    </div>
+    <div class="kpi" style="margin-bottom:16px"><div class="kpi-label">Imported trades</div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0">
+        <select id="ta-imp-und" onchange="taImpSetFilter()" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:var(--fm);font-size:12px;background:var(--surface);color:var(--text)"><option value="ALL">All</option></select>
+        <select id="ta-imp-month" onchange="taImpSetFilter()" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:var(--fm);font-size:12px;background:var(--surface);color:var(--text)"><option value="">All expiries</option></select>
+        <span id="ta-imp-from-hint" class="kpi-sub"></span><input type="date" id="ta-imp-from" onchange="taImpSetFilter()" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:var(--fm);font-size:12px;background:var(--surface);color:var(--text)">
+        <select id="ta-imp-side" onchange="taImpSetFilter()" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:var(--fm);font-size:12px;background:var(--surface);color:var(--text)"><option value="">Buy + Sell</option><option value="buy">Buy</option><option value="sell">Sell</option></select>
+        <label style="font-size:12px;color:var(--t3);font-family:var(--fm);display:flex;align-items:center;gap:5px"><input type="checkbox" id="ta-imp-fut" onchange="taImpSetFilter()"> Include futures</label>
+      </div>
+      <div class="tbl-wrap" style="max-height:200px"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Date</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Time</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Symbol</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Underlying</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Type</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Strike</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Expiry</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Side</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Qty</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Price</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Trade id</th><th style="padding:6px 8px;text-align:left;font-weight:700;white-space:nowrap">Order id</th></tr></thead><tbody id="ta-imp-trades-body"></tbody></table></div>
+      <div style="display:flex;gap:10px;align-items:center;margin-top:8px">
+        <button id="ta-imp-prev" onclick="taImpPage(-1)" disabled style="padding:6px 16px;border:none;border-radius:6px;background:var(--p02);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Prev</button>
+        <span id="ta-imp-page-info" class="kpi-sub">—</span>
+        <button id="ta-imp-next" onclick="taImpPage(1)" disabled style="padding:6px 16px;border:none;border-radius:6px;background:var(--p02);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Next</button>
+      </div>
+    </div>
+
+    </div><!-- /import tab -->
+    <div data-ta-tab="behaviour market suggestions">
+      <div class="kpi" id="ta-empty-cta" style="display:none;margin-bottom:16px;font-size:13px">
+        No data yet. Go to the Import tab to upload your Console files or load sample data.
+        <button id="ta-empty-cta-btn" onclick="taSwitchTab('import')" style="margin-left:10px;padding:5px 12px;border:none;border-radius:6px;background:var(--p02);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Go to Import</button>
+      </div>
+    </div>
+    <div class="kpi" data-ta-tab="behaviour market suggestions" style="margin-bottom:16px">
+      <div class="kpi-label">Analytics (from your imported Console data)</div>
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:6px 0">
+        <label style="font-size:12px;color:var(--t3);font-family:var(--fm);display:flex;align-items:center;gap:5px">From <input type="date" id="ta-an-from" onchange="taAnFromChanged(this.value)" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-family:var(--fm);font-size:12px;background:var(--surface);color:var(--text)"></label>
+        <label style="font-size:12px;color:var(--t3);font-family:var(--fm);display:flex;align-items:center;gap:5px"><input type="checkbox" id="ta-an-expiry-est" checked onchange="taAnToggleEstimate(this.checked)"> Include expiry estimate</label>
+        <button onclick="taAnRefresh()" style="padding:6px 16px;border:none;border-radius:6px;background:var(--p02);color:#fff;font-family:var(--fm);font-size:12px;font-weight:600;cursor:pointer">Refresh analytics</button>
+        <span id="ta-an-status" class="kpi-sub"></span>
+      </div>
+      <div class="kpi-sub">Underlying and expiry follow the filters above. Each number is tagged measured (from your rows) or estimated.</div>
+      <div id="ta-an-recon" class="kpi-sub" style="margin-top:6px">—</div>
+    </div>
+    <div class="kpi" id="ta-panel-overtrading" data-ta-tab="behaviour" style="margin-bottom:16px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div class="kpi-label" style="margin-bottom:0">Overtrading</div>
+        <button onclick="taAnToggleInfo('overtrading')" title="Definition and assumptions" style="padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--t3);font-family:var(--fm);font-size:11px;cursor:pointer">Definition</button>
+      </div>
+      <div class="ta-headline" id="ta-an-overtrading-headline">—</div>
+      <div class="ta-what" id="ta-an-overtrading-what">How often and how quickly you traded, what it cost in charges, and how your closed trades turned out.</div>
+      <details class="ta-how" id="ta-an-overtrading-how"><summary>How to read this</summary><div>Each bar is a full Monday-Sunday week, filed under the month of its Monday, so a Thursday-Friday fill dated in the next month stays in the earlier month's last bar. Blue = executions (fills), green = trades you closed. Taller blue bars against flat green bars mean many orders for few finished trades. Hover a bar for active days and the exact dates. Wk 1-5 count the Mondays of that month. These are observations from your own history, not a verdict.</div></details>
+      <div id="ta-an-overtrading-def" style="display:none"></div>
+      <div id="ta-an-overtrading-body" style="font-size:12px">—</div>
+      <div class="ta-cq"><div class="ta-chart-row">
+        <div><div class="kpi-sub" style="margin-bottom:4px">Executions and closed trades per week</div><div class="chart-wrap" style="margin:4px 0"><canvas id="ta-cv-weekly"></canvas></div></div>
+        <div><div class="kpi-sub" style="margin-bottom:4px">How long you held same-day trades</div><div class="chart-wrap" style="margin:4px 0"><canvas id="ta-cv-holding"></canvas></div><div id="ta-an-holding-empty" class="kpi-sub"></div></div>
+      </div></div>
+      <div id="ta-an-overtrading-note" class="kpi-sub" style="margin-top:6px"></div>
+    </div>
+    <div class="kpi" id="ta-panel-buildup" data-ta-tab="behaviour" style="margin-bottom:16px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div class="kpi-label" style="margin-bottom:0">Position build-up</div>
+        <button onclick="taAnToggleInfo('buildup')" title="Definition and assumptions" style="padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--t3);font-family:var(--fm);font-size:11px;cursor:pointer">Definition</button>
+      </div>
+      <div class="ta-headline" id="ta-an-buildup-headline">—</div>
+      <div class="ta-what" id="ta-an-buildup-what">Whether you add to a position after it has moved against you. Adding at a worse price than your average (&ldquo;averaging down&rdquo;) makes the position bigger at the moment it is losing.</div>
+      <div class="ta-what" id="ta-an-buildup-glossary" style="font-size:11px;color:var(--t3)">Position chain = one position from your first fill until it is fully closed. Sizes are in units (contracts as traded); hover a point to see lots where the Kite master gives a lot size. An &lsquo;adverse add&rsquo; = a fill that increased the position at a price worse than your average entry (higher for a short, lower for a long).</div>
+      <details class="ta-how" id="ta-an-buildup-how"><summary>How to read this</summary><div>The step line is the size of that position after each fill. Red dots = adds at a worse price, green dots = adds at a better price, grey = first fill / reductions. Hover a point for the price, your average at that moment, and how far worse it was. Pick another chain with the buttons above the chart.</div></details>
+      <div id="ta-an-buildup-def" style="display:none"></div>
+      <div id="ta-an-buildup-body" style="font-size:12px">—</div>
+      <div id="ta-bu-chain-sel" style="margin:8px 0 2px"></div>
+      <div class="chart-wrap" style="margin:4px 0"><canvas id="ta-cv-buildup"></canvas></div>
+      <div id="ta-an-buildup-chain-note" class="kpi-sub"></div>
+    </div>
+    <div class="kpi" id="ta-panel-marketturn" data-ta-tab="market" style="margin-bottom:16px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div class="kpi-label" style="margin-bottom:0">Market-turn impact</div>
+        <button onclick="taAnToggleInfo('marketturn')" title="Definition and assumptions" style="padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--t3);font-family:var(--fm);font-size:11px;cursor:pointer">Definition</button>
+      </div>
+      <div class="kpi-sub">Positioning and realised P&L on days the underlying moved sharply.</div>
+      <div id="ta-an-marketturn-def" style="display:none"></div>
+      <div class="chart-wrap" style="margin:8px 0"><canvas id="ta-cv-turn"></canvas></div>
+      <div id="ta-an-marketturn-body" style="font-size:12px">—</div>
+    </div>
+    <details class="kpi" id="ta-panel-spotpnl" data-ta-tab="market" style="margin-bottom:16px" ontoggle="taAnSpotToggle(this.open)">
+      <summary style="cursor:pointer;font-weight:700;font-size:13px">Spot vs P&amp;L: did my P&amp;L move with the market? <span style="font-weight:400;color:var(--t3)">(open to load)</span></summary>
+      <div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;margin:8px 0">
+        <button onclick="taAnToggleInfo('spotpnl')" title="Definition and assumptions" style="padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--t3);font-family:var(--fm);font-size:11px;cursor:pointer">Definition</button>
+      </div>
+      <div class="kpi-sub">P&amp;L = realised (measured); expiry estimate shown separately; open positions are not marked-to-market. Uses the filters above.</div>
+      <div id="ta-an-spotpnl-def" style="display:none"></div>
+      <div id="ta-an-spotpnl-body" style="font-size:12px;margin:6px 0">—</div>
+      <div id="ta-an-spotpnl-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px">
+        <div id="ta-an-spotpnl-slot-0" style="display:none">
+          <div id="ta-an-spotpnl-title-0" style="font-weight:700;font-size:12px"></div>
+          <div class="chart-wrap" style="margin:6px 0"><canvas id="ta-cv-spot-0"></canvas></div>
+          <details><summary style="cursor:pointer;font-size:12px">Relationship detail</summary><div id="ta-an-spotpnl-rel-0" style="font-size:12px"></div></details>
+        </div>
+        <div id="ta-an-spotpnl-slot-1" style="display:none">
+          <div id="ta-an-spotpnl-title-1" style="font-weight:700;font-size:12px"></div>
+          <div class="chart-wrap" style="margin:6px 0"><canvas id="ta-cv-spot-1"></canvas></div>
+          <details><summary style="cursor:pointer;font-size:12px">Relationship detail</summary><div id="ta-an-spotpnl-rel-1" style="font-size:12px"></div></details>
+        </div>
+      </div>
+      <details style="margin-top:8px"><summary style="cursor:pointer;font-size:12px">Observations</summary><div id="ta-an-spotpnl-obs" style="font-size:12px"></div></details>
+      <details style="margin-top:8px"><summary style="cursor:pointer;font-size:12px">What-if rules</summary><div id="ta-an-spotpnl-rules" style="font-size:12px"></div></details>
+    </details>
+    <div class="kpi" id="ta-panel-margintrap" data-ta-tab="behaviour" style="margin-bottom:16px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div class="kpi-label" style="margin-bottom:0">Margin trap</div>
+        <button onclick="taAnToggleInfo('margintrap')" title="Definition and assumptions" style="padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--t3);font-family:var(--fm);font-size:11px;cursor:pointer">Definition</button>
+      </div>
+      <div class="ta-headline" id="ta-an-margintrap-headline">—</div>
+      <div class="ta-what" id="ta-an-margintrap-what">Days when the cash in your account was low while you still held positions that were losing, and what you did on those days.</div>
+      <div class="kpi-sub" id="ta-an-margintrap-caveat" style="font-weight:700;color:var(--t2)">This describes what happened on the same days, not why. The ledger cannot show blocked margin or your reasons, so it cannot say whether low cash kept you in a trade.</div>
+      <details class="ta-how" id="ta-an-margintrap-how"><summary>How to read this</summary><div>Blue line = cash in your account (from your ledger, account-wide). Dashed red line = the low-cash level. Red-tinted background = days below that level. Amber background = a run of consecutive days when more money went out than came in. Orange bars = the notional of the short options you held (an ESTIMATE, not the broker's margin). Red dots = days you added to a position at a worse price. Stop-loss what-if: see Suggestions.</div></details>
+      <div id="ta-an-margintrap-def" style="display:none"></div>
+      <div id="ta-an-margintrap-body" style="font-size:12px">—</div>
+      <div class="chart-wrap tall" style="margin:8px 0"><canvas id="ta-cv-cash"></canvas></div>
+      <div class="kpi-sub">Stop-loss what-if: <a href="#" onclick="taSwitchTab('suggestions');return false" style="color:var(--p02)">see Suggestions</a></div>
+    </div>
+    <div class="kpi" id="ta-panel-details" data-ta-tab="behaviour" style="margin-bottom:16px">
+      <div class="kpi-label">Where to look</div>
+      <div class="ta-cq"><div class="ta-two-col">
+        <div id="ta-an-detail-a" style="font-size:12px">—</div>
+        <div id="ta-an-detail-b" style="font-size:12px">—</div>
+      </div></div>
+    </div>
+    <div class="kpi" id="ta-panel-suggestions" data-ta-tab="suggestions" style="margin-bottom:16px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div class="kpi-label" style="margin-bottom:0">Suggestions</div>
+        <button onclick="taAnToggleInfo('suggestions')" title="Definition and assumptions" style="padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--t3);font-family:var(--fm);font-size:11px;cursor:pointer">Definition</button>
+      </div>
+      <div class="ta-headline" id="ta-an-suggestions-headline">—</div>
+      <div class="ta-what" id="ta-an-suggestions-what">Rule-based what-ifs computed from your own history: what your closed P&amp;L would have been had a simple rule applied. Observations from your own imported history, not investment advice or a forecast.</div>
+      <details class="ta-how" id="ta-an-suggestions-how"><summary>How to read this</summary><div>Each card is one rule. The collapsed line shows the effect on closed P&amp;L had the rule applied in this period; open a card for the evidence, the figures behind it and the caveats. In-sample what-ifs on your own history: the book is not re-simulated, charges are excluded.</div></details>
+      <div id="ta-an-suggestions-def" style="display:none"></div>
+      <div id="ta-an-suggestions-body" style="font-size:12px">—</div>
+      <div id="ta-an-sg-summary"></div>
+      <details id="ta-an-sg-obs" style="margin:8px 0;font-size:12px"></details>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0">
+        <button id="ta-sg-expand-all" onclick="taAnSgExpandAll()" style="padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--t3);font-family:var(--fm);font-size:11px;cursor:pointer">Expand all</button>
+        <button id="ta-sg-collapse-all" onclick="taAnSgCollapseAll()" style="padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--t3);font-family:var(--fm);font-size:11px;cursor:pointer">Collapse all</button>
+        <span id="ta-an-sg-counts" class="kpi-sub"></span>
+      </div>
+      <div id="ta-an-sg-host" class="ta-cq"><div id="ta-an-sg-grid" class="ta-sg-grid"></div></div>
     </div>
   </div>
 
@@ -1430,5 +1897,6 @@ td.neg{color:var(--neg);font-family:var(--fm);font-weight:500;}
   } catch (_) {}
 })();
 </script>
+<script>fetch('/health').then(r=>r.json()).then(d=>{document.querySelectorAll('.app-ver').forEach(e=>e.textContent='v'+d.version)}).catch(()=>{})</script>
 </body>
 </html>

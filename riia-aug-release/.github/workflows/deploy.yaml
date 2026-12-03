@@ -17,6 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: "pip"
 
       - name: Install package with dev deps
         run: pip install -e ".[dev]"
@@ -150,11 +151,20 @@ jobs:
         run: |
           ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.AWS_EC2_IP }} \
             "sudo mkdir -p /opt/rita_input/raw /opt/rita_input/input /opt/rita_input/agent-ops/runs /opt/rita_output && sudo chown -R ubuntu:ubuntu /opt/rita_input /opt/rita_output"
-          rsync -av --update \
+          # Price CSVs on EC2 are kept current by /refresh-all-instruments-data, not by deploys.
+          # A fresh checkout has new mtimes, so --update would replace the refreshed copies with
+          # the older git ones: only seed missing files (a new instrument), never overwrite.
+          rsync -av --ignore-existing \
             -e "ssh -o StrictHostKeyChecking=no" \
             data/raw/ \
             ubuntu@${{ secrets.AWS_EC2_IP }}:/opt/rita_input/raw/
+          rsync -av --ignore-existing \
+            -e "ssh -o StrictHostKeyChecking=no" \
+            data/input/ \
+            ubuntu@${{ secrets.AWS_EC2_IP }}:/opt/rita_input/input/
+          # Other input files ship with the deploy (Kite put-premium snapshot, ASTA dataset, samples)
           rsync -av --update \
+            --exclude '*_daily.csv' \
             -e "ssh -o StrictHostKeyChecking=no" \
             data/input/ \
             ubuntu@${{ secrets.AWS_EC2_IP }}:/opt/rita_input/input/
@@ -166,6 +176,26 @@ jobs:
       # Split into short SSH calls so no single session is killed by OOM.
       # Stop + prune BEFORE pull so old image layers are freed first.
 
+      # Back up prod rita.db on EC2 BEFORE the container swap, so a new migration (applied at
+      # container start) can always be rolled back. Online-safe sqlite3 .backup (cp fallback).
+      # Fails the deploy if the DB exists but the backup could not be written.
+      - name: Backup rita.db on EC2
+        run: |
+          ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.AWS_EC2_IP }} '
+            set -e
+            DB=/opt/rita_output/rita.db
+            if [ ! -f "$DB" ]; then echo "No rita.db yet (first deploy) - skipping backup"; exit 0; fi
+            [ -w /opt/rita_backups ] || { sudo -n mkdir -p /opt/rita_backups && sudo -n chown "$(id -u):$(id -g)" /opt/rita_backups; }
+            OUT=/opt/rita_backups/rita-auto-$(date -u +%Y%m%d-%H%M%S)-pre-${{ github.sha }}.db
+            if command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$DB" ".backup $OUT"; else cp -p "$DB" "$OUT"; fi
+            test -s "$OUT"
+            gzip -f "$OUT"
+            test -s "$OUT.gz"
+            echo "rita.db backed up to $OUT.gz ($(du -h "$OUT.gz" | cut -f1)); free on /opt: $(df -h /opt | awk "NR==2{print \$4}")"
+            # Rolling: keep the 5 newest automatic backups; manual backups (rita-YYYY...) are never touched
+            ls -1t /opt/rita_backups/rita-auto-*.db.gz | tail -n +6 | xargs -r rm -f
+          '
+
       - name: Backup models from EC2
         run: |
           mkdir -p /tmp/rita_models_backup
@@ -173,6 +203,14 @@ jobs:
             -e "ssh -o StrictHostKeyChecking=no" \
             ubuntu@${{ secrets.AWS_EC2_IP }}:/opt/rita_output/models/ \
             /tmp/rita_models_backup/ || echo "No models to backup (first deploy or empty)"
+
+      # PATTERN-003 guard: prove the GHCR credential works BEFORE the running container is
+      # stopped and its image pruned — an expired GHCR_PAT must fail the deploy, not take prod down.
+      - name: Check GHCR login on EC2
+        run: |
+          ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.AWS_EC2_IP }} \
+            "echo '${{ secrets.GHCR_PAT }}' | docker login ghcr.io -u san-work-ravionics --password-stdin \
+             && docker manifest inspect '${{ env.IMAGE }}' > /dev/null"
 
       - name: Free EC2 disk space
         run: |
@@ -195,11 +233,16 @@ jobs:
               --name rita \
               --restart unless-stopped \
               -p 127.0.0.1:8000:8000 \
+              -p 127.0.0.1:8002:8002 \
               -e RITA_ENV=production \
               -e RITA_JWT_SECRET='${{ secrets.RITA_JWT_SECRET }}' \
               -e RITA_GOOGLE_CLIENT_ID='${{ secrets.GOOGLE_CLIENT_ID }}' \
               -e RITA_GOOGLE_CLIENT_SECRET='${{ secrets.GOOGLE_CLIENT_SECRET }}' \
               -e RITA_BASE_URL='${{ secrets.RITA_BASE_URL }}' \
+              -e KITE_API_KEY='${{ secrets.KITE_API_KEY }}' \
+              -e KITE_API_SECRET='${{ secrets.KITE_API_SECRET }}' \
+              -e KITE_REDIRECT_URL='https://riia.ravionics.nl/kite/auth/callback' \
+              -e KITE_GATEWAY_KEY='${{ secrets.KITE_GATEWAY_KEY }}' \
               -v /opt/rita_input:/app/data \
               -v /opt/rita_output:/app/rita_output \
               --memory 900m \
@@ -211,16 +254,43 @@ jobs:
 
       - name: Health check
         run: |
-          echo "Waiting for /health..."
-          for i in $(seq 1 30); do
-            if curl -sf http://${{ secrets.AWS_EC2_IP }}/health > /dev/null; then
+          echo "Waiting for /health (up to ~15 min for embed model load on t3.micro)..."
+          for i in $(seq 1 90); do
+            STATUS=$(ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o ServerAliveInterval=5 \
+              ubuntu@${{ secrets.AWS_EC2_IP }} \
+              "curl -sf -o /dev/null -w '%{http_code}' http://localhost:8000/health 2>/dev/null || echo 000" \
+            ) || STATUS="ssh_fail"
+            echo "  attempt $i: $STATUS"
+            if [ "$STATUS" = "200" ]; then
               echo "RITA is up."
               exit 0
             fi
-            sleep 6
+            sleep 10
           done
           echo "Health check timed out."
           exit 1
+
+      # F52 Phase 3: sync nginx config and reload — runs after RITA is confirmed healthy
+      - name: Apply nginx config on EC2
+        run: |
+          rsync -av \
+            -e "ssh -o StrictHostKeyChecking=no" \
+            terraform/rita.nginx.conf \
+            ubuntu@${{ secrets.AWS_EC2_IP }}:/tmp/rita.nginx.conf
+          ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.AWS_EC2_IP }} \
+            "sudo rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-enabled/rita /etc/nginx/conf.d/riia-ssl.conf \
+             && sudo cp /tmp/rita.nginx.conf /etc/nginx/sites-enabled/rita.conf \
+             && sudo nginx -t \
+             && sudo systemctl reload nginx \
+             && echo 'nginx reloaded OK'"
+
+      - name: Container logs on failure
+        if: failure()
+        run: |
+          ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.AWS_EC2_IP }} \
+            "docker logs rita --tail 80 2>&1 || echo 'No container logs available'"
+          ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.AWS_EC2_IP }} \
+            "docker inspect rita --format '{{.State.Status}} OOMKilled={{.State.OOMKilled}} RestartCount={{.RestartCount}}' 2>/dev/null || echo 'Container not found'"
 
       - name: Restore models to EC2
         run: |

@@ -50,8 +50,12 @@ import {
   manSaveName,
   manToggleView,
   manSaveCsv,
-  manSaveSnapshot,
+  manRefreshLive,
+  manSavePnlSnapshot,
 } from './manoeuvre.js';
+import { loadManoeuvreAdvice } from './manoeuvre-advice.js';
+import { loadHedgeSignal } from './hedge-signal.js';
+import { loadKiteStatus, kiteLogin, kiteHandleLoginReturn } from './kite-session.js';
 
 // ── Window bindings for inline onclick= attributes ────────────────────────────
 // Navigation / filter
@@ -80,22 +84,34 @@ window.manDropToPool    = manDropToPool;
 window.manRemove        = manRemove;
 window.manSaveName      = manSaveName;
 window.manToggleView    = manToggleView;
-window.manSaveCsv       = manSaveCsv;
-window.manSaveSnapshot  = manSaveSnapshot;
+window.manSaveCsv         = manSaveCsv;
+window.manRefreshLive     = manRefreshLive;
+window.manSavePnlSnapshot = manSavePnlSnapshot;
+window.loadManoeuvreAdvice = loadManoeuvreAdvice;  // F47 P3 — Behaviour advice panel
+window.loadHedgeSignal = loadHedgeSignal;           // F45 P-C — Hedge Signal card
 
-import { loadEquityHedge } from './equity_hedge.js';
 import { init as loadEquityScenarios } from '../scenarios/equity-scenarios.js';
 import { initI18n, setLanguage, applyTranslations } from '../shared/i18n.js';
 import { loadPortfolioHedge, phSetCoverage, phSetDuration, phToggleHedge, phPickStrategy, phSetScenarioTab } from './portfolio-hedge.js';
-import { loadHedgeAdvisor, haAnalyse, haSkipToVerdict } from './hedge-reasoning.js';
+import { haSkipToVerdict } from './hedge-reasoning.js';
+import { loadStudy } from './study.js';
+import { loadExperiment, fetchExpData, switchExpTab } from './experiment.js';
+import { loadTradeAnalysis, taSetUnderlying, taSetExpiryMonth, taSetIncludeClosed, taRefresh, taSwitchTab } from './trade-analysis.js';
+import { taAnRefresh, taAnFromChanged, taAnToggleEstimate, taAnToggleInfo, taAnSpotToggle,
+  taAnChainPick, taAnSgExpandAll, taAnSgCollapseAll, taAnSgToggle, taAnDetailBToggle } from './trade-analytics.js';
+import { taImpFilesChosen, taImpUpload, taImpSetFilter, taImpPage, taImpRefresh, taImpDelete, taSampleLoad, taSampleRemove } from './trade-import.js';
+import { loadHedgeWorkflow, hwGoToStep, hwSelectInstrument, hwSelectPortfolio, hwRefreshStep } from './hedge-workflow.js';
+import { hwToggleHedged, hwSelectStrategy, hwRerunAdvisor } from './hedge-workflow-recommendation.js';
+import { hwSetCoverage, hwSetScenarioTab } from './hedge-workflow-whatif.js';
+import { hwSave, hwSaveSelectRow } from './hedge-workflow-save.js';
 
 window.setLanguage        = setLanguage;
-window.loadEquityHedge      = loadEquityHedge;
 _sectionLoaders['equity-scenarios'] = loadEquityScenarios;
 window.fnoSelectInstrument = fnoSelectInstrument;
 
-// Portfolio Hedge wizard
-_sectionLoaders['portfolio-hedge'] = loadPortfolioHedge;
+// Overview Portfolio Hedge block (ph-* DOM inside #page-overview): loadPortfolioHedge() is
+// called on every boot (see window 'load' handler below); ph* handlers are used by inline
+// onclick/oninput in fno.html. NOT a separate page.
 window.loadPortfolioHedge = loadPortfolioHedge;
 window.phSetCoverage      = phSetCoverage;
 window.phSetDuration      = phSetDuration;
@@ -103,22 +119,100 @@ window.phToggleHedge      = phToggleHedge;
 window.phPickStrategy     = phPickStrategy;
 window.phSetScenarioTab   = phSetScenarioTab;
 
-// Hedge Advisor reasoning page
-_sectionLoaders['hedge-advisor'] = loadHedgeAdvisor;
-window.loadHedgeAdvisor   = loadHedgeAdvisor;
-window.haAnalyse          = haAnalyse;
+// Hedge Advisor reasoning screen now lives in the Recommendation step (Skip button handler).
 window.haSkipToVerdict    = haSkipToVerdict;
 
-// My Portfolio CTA — navigates to portfolio-hedge section from Overview
+// ── Unified Hedge Workflow (F39 Phase 2/3) ───────────────────────────────────
+_sectionLoaders['hedge-workflow'] = loadHedgeWorkflow;
+window.loadHedgeWorkflow   = loadHedgeWorkflow;
+window.hwGoToStep          = hwGoToStep;
+window.hwSelectInstrument  = hwSelectInstrument;
+window.hwSelectPortfolio   = hwSelectPortfolio;
+window.hwRefreshStep       = hwRefreshStep;
+// Phase 3 step modules
+window.hwToggleHedged      = hwToggleHedged;
+window.hwSelectStrategy    = hwSelectStrategy;
+window.hwRerunAdvisor      = hwRerunAdvisor;
+window.hwSetCoverage       = hwSetCoverage;
+window.hwSetScenarioTab    = hwSetScenarioTab;
+window.hwSave              = hwSave;
+window.hwSaveSelectRow     = hwSaveSelectRow;
+
+// Redirect aliases — old nav keys stay registered in _sectionLoaders but now
+// deep-link into the unified workflow (Migration Plan; see nav.js comment for
+// the exact old-key -> step mapping). hedge/equity-hedge previously had no
+// _sectionLoaders entry (nav.js special-cased them directly) — now registered
+// here too so any direct `_sectionLoaders['hedge']()`-style call also redirects.
+function _hwAlias(step) {
+  // loadHedgeWorkflow(step) enters the step itself once the saved plan has resolved;
+  // no separate hwGoToStep() call (it raced the async load and was overridden by last_step).
+  return function () {
+    return loadHedgeWorkflow(step);
+  };
+}
+_sectionLoaders['hedge'] = _hwAlias('exposure');
+_sectionLoaders['hedge-advisor'] = _hwAlias('recommendation');
+_sectionLoaders['equity-hedge'] = _hwAlias('recommendation');
+_sectionLoaders['portfolio-hedge'] = _hwAlias('exposure');
+
+// F46 — opening Manoeuvre loads the Zerodha login chip and refreshes the tiles from Zerodha
+// (manRefreshLive shows "not logged in" in the chip note without calling Kite when logged out).
+_sectionLoaders['manoeuvre'] = () => { loadKiteStatus(); manRefreshLive(); loadHedgeSignal(); };
+window.kiteLogin = kiteLogin;
+window.loadKiteStatus = loadKiteStatus;
+
+// Study — Rolling Futures Backtest
+_sectionLoaders['study'] = loadStudy;
+
+// Experiment — Nifty Options Strangle Backtest
+_sectionLoaders['experiment'] = loadExperiment;
+window.loadExperiment = loadExperiment;
+window.fetchExpData = fetchExpData;
+window.switchExpTab = switchExpTab;
+
+// Trade Analysis — F42 live Kite orders/trades/positions
+_sectionLoaders['trade-analysis'] = loadTradeAnalysis;
+window.loadTradeAnalysis = loadTradeAnalysis;
+window.taSetUnderlying = taSetUnderlying;
+window.taSetExpiryMonth = taSetExpiryMonth;
+window.taSetIncludeClosed = taSetIncludeClosed;
+window.taRefresh = taRefresh;
+window.taSwitchTab = taSwitchTab;   // page tabs (Behaviour / Market & P&L / Suggestions / Import / Live)
+// F42 Phase 2 — Console import panel (loadImportPanel runs from loadTradeAnalysis)
+window.taImpFilesChosen = taImpFilesChosen;
+window.taImpUpload = taImpUpload;
+window.taImpSetFilter = taImpSetFilter;
+window.taImpPage = taImpPage;
+window.taImpRefresh = taImpRefresh;
+window.taImpDelete = taImpDelete;
+// F42 P5 — bundled synthetic sample data (Import-tab card, page banner)
+window.taSampleLoad = taSampleLoad;
+window.taSampleRemove = taSampleRemove;
+// F42 Phase 3 — analytics panels (loadAnalyticsPanels runs from loadTradeAnalysis)
+window.taAnRefresh = taAnRefresh;
+window.taAnFromChanged = taAnFromChanged;
+window.taAnToggleEstimate = taAnToggleEstimate;
+window.taAnToggleInfo = taAnToggleInfo;
+window.taAnSpotToggle = taAnSpotToggle;   // F42 P4 — lazy Spot vs P&L card
+window.taAnChainPick = taAnChainPick;     // F42 P6 — build-up chain picker (re-renders the chart only)
+window.taAnSgExpandAll = taAnSgExpandAll; // F42 P6 — Suggestions: Expand all / Collapse all / remembered open-state
+window.taAnSgCollapseAll = taAnSgCollapseAll;
+window.taAnSgToggle = taAnSgToggle;
+window.taAnDetailBToggle = taAnDetailBToggle;   // F42 P6 — Table B top 10 / show all
+
+// My Portfolio CTA — navigates to the Hedge Workflow (Exposure step) from Overview.
+// Was "navItem = ...[data-section=...]" (stale selector — nav markup uses
+// data-page, not data-section, so this lookup was already always null before
+// this change); now points at the real hedge-workflow nav item/section.
 window.fnoMpGoHedge = function () {
   document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
   document.querySelectorAll('.section').forEach(el => el.classList.remove('active'));
-  const navItem = document.querySelector('.nav-item[data-section="portfolio-hedge"]');
+  const navItem = document.querySelector('.nav-item[data-page="hedge-workflow"]');
   if (navItem) navItem.classList.add('active');
-  const section = document.getElementById('page-portfolio-hedge');
+  const section = document.getElementById('page-hedge-workflow');
   if (section) section.classList.add('active');
-  if (typeof _sectionLoaders['portfolio-hedge'] === 'function') {
-    _sectionLoaders['portfolio-hedge']();
+  if (typeof _sectionLoaders['hedge-workflow'] === 'function') {
+    _sectionLoaders['hedge-workflow']('exposure');
   }
 };
 
@@ -128,6 +222,7 @@ window.addEventListener('load', async () => {
   await ensureDevToken();
   initNav();
   initApp('real');
+  kiteHandleLoginReturn();   // F46: back from Zerodha → open Manoeuvre, show outcome, strip query
   checkStatus();
   loadPortfolioHedge();
   // Poll API status every 30s

@@ -1,4 +1,29 @@
-# Python
+# ── Secrets and credentials ──────────────────────────────────────────────────
+git-key.txt
+*git-key*
+*.key
+*.pfx
+confluence-api-key.txt
+aws-creds.txt
+
+# ── API keys and tokens ───────────────────────────────────────────────────────
+*api-key*
+*api_key*
+*secret*
+*token*
+!*token_budget*
+# Source files that mention "token" in their name but contain no secrets:
+!src/rita/schemas/token_forecast.py
+!alembic/versions/a3f9c1e82b5d_add_actual_tokens_total.py
+# F46: Kite credentials + daily session file (also matched above; listed explicitly).
+zerodha-api-key.env
+zerodha-access-token.json*
+
+# ── Model artifacts (built by pipeline on EC2, never deployed via git) ────────
+models/**/*.zip
+models/**/training_history.csv
+
+# ── Python ────────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
 *.pyo
@@ -14,9 +39,9 @@ htmlcov/
 
 # Environment & secrets
 .env
+.env.*
+!.env.example
 *.env
-confluence-api-key.txt
-aws-creds.txt
 
 # Terraform
 terraform/.terraform/
@@ -25,10 +50,14 @@ terraform/terraform.tfstate
 terraform/terraform.tfstate.backup
 terraform/terraform.tfvars
 terraform/generated-key.pem
+*.pem
 
 # SQLite DB (lives in rita_output — not source)
 *.db
 *.sqlite
+
+# Large data files (imported to DB, not shipped in git)
+data/input/NIFTY/nifty_option_bhav.csv
 
 # Test results
 test-results/
@@ -44,5 +73,6 @@ Thumbs.db
 
 # Runtime logs (never commit — locked by server, runtime data only)
 logs/*.jsonl
+logs/*.jsonl.*
 logs/*.log
 logs/*.csv

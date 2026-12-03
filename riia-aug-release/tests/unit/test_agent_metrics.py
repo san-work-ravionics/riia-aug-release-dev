@@ -70,7 +70,7 @@ def _make_client_with_metrics(metrics_dict: dict) -> tuple[TestClient, tempfile.
     # Write metrics.json into a fake riia-ai-org/agent-ops/ tree inside tmp
     metrics_dir = tmp_path / "riia-ai-org" / "agent-ops"
     metrics_dir.mkdir(parents=True)
-    (metrics_dir / "metrics.json").write_text(json.dumps(metrics_dict))
+    (metrics_dir / "metrics.json").write_text(json.dumps(metrics_dict), encoding="utf-8")
 
     return tmp, tmp_path
 
@@ -250,7 +250,7 @@ class TestTokenForecastEndpoint:
         tmp_path = Path(tmp.name)
         metrics_dir = tmp_path / "riia-ai-org" / "agent-ops"
         metrics_dir.mkdir(parents=True)
-        (metrics_dir / "metrics.json").write_text(json.dumps(metrics))
+        (metrics_dir / "metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
 
         with patch("rita.api.experience.ops.Path") as MockPath:
             # Make Path(__file__).parents[5] return tmp_path

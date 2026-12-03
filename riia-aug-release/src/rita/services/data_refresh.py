@@ -6,6 +6,11 @@ Provides five functions:
   rebuild_input()      — re-run load_instrument_data() and write normalized input CSV
   upsert_cache_delta() — insert new (instrument, date) rows into market_data_cache
   refresh_all()        — orchestrate full pipeline for all 11 instruments
+  refresh_fx()         — F44 P2: daily FX rates into market_data_cache (skill run only;
+                         NOT called by refresh_all(), which a request can reach)
+  rewrite_history_if_broken() — F44 P3 step 0: full-history split-adjusted rewrite of the raw
+                         CSV, ONLY for an instrument that fails the data-integrity check;
+                         every other instrument keeps the append path
 
 Rules:
 - Use structlog — no print() statements
@@ -34,24 +39,30 @@ log = structlog.get_logger()
 # ── Instrument YF ticker mapping ──────────────────────────────────────────────
 
 YF_TICKER_MAP: dict[str, str] = {
-    "NIFTY":     "^NSEI",
-    "BANKNIFTY": "^NSEBANK",
-    "ASML":      "ASML.AS",
-    "NVIDIA":    "NVDA",
-    "RELIANCE":  "RELIANCE.NS",
-    "SBIN":      "SBIN.NS",
-    "ASRNL":     "ASRNL.AS",
-    "ATO":       "ATO.PA",
-    "AEX":       "^AEX",
-    "DJI":       "^DJI",
-    "IXIC":      "^IXIC",
+    "NIFTY":      "^NSEI",
+    "BANKNIFTY":  "^NSEBANK",
+    "ASML":       "ASML.AS",
+    "NVIDIA":     "NVDA",
+    "RELIANCE":   "RELIANCE.NS",
+    "SBIN":       "SBIN.NS",
+    "ASRNL":      "ASRNL.AS",
+    "ATO":        "ATO.PA",
+    "AEX":        "^AEX",
+    "DJI":        "^DJI",
+    "IXIC":       "^IXIC",
+    "ANANTRAJ":   "ANANTRAJ.NS",
+    "ATHER":      "ATHERENERG.NS",
+    "HATHWAY":    "HATHWAY.NS",
+    "JIOFIN":     "JIOFIN.NS",
+    "NETWORK18":  "NETWORK18.NS",
+    "ZEEL":       "ZEEL.NS",
 }
 
 # NIFTY and BANKNIFTY write to a companion _yf.csv; all others use _daily.csv
 COMPANION_FILE_INSTRUMENTS: set[str] = {"NIFTY", "BANKNIFTY"}
 
 # Instruments excluded from refresh (newly listed, data gaps expected)
-SKIP_INSTRUMENTS: set[str] = {"ATHER"}
+SKIP_INSTRUMENTS: set[str] = set()
 
 # ── check_gap ─────────────────────────────────────────────────────────────────
 
@@ -164,6 +175,10 @@ def fetch_and_write_raw(instrument_id: str, yf_ticker: str, last_date: date | No
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = [col[0] if isinstance(col, tuple) else col for col in df.columns]
 
+    # Drop rows where Close is missing (partial intraday rows from yfinance)
+    if "Close" in df.columns:
+        df = df.dropna(subset=["Close"])
+
     rows_added = len(df)
 
     if raw_path.exists():
@@ -183,6 +198,97 @@ def fetch_and_write_raw(instrument_id: str, yf_ticker: str, last_date: date | No
     )
 
     return raw_path, rows_added
+
+
+# ── rewrite_history_if_broken (F44 P3 step 0) ──────────────────────────────────
+
+def _raw_target_path(instrument_id: str) -> Path:
+    """The raw CSV ``fetch_and_write_raw`` writes for this instrument."""
+    cfg = get_settings()
+    raw_dir = Path(cfg.data.raw_dir) / instrument_id
+    if instrument_id in COMPANION_FILE_INSTRUMENTS:
+        return raw_dir / f"{instrument_id.lower()}_yf.csv"
+    existing = sorted(raw_dir.glob("*.csv"), key=lambda p: p.stat().st_size, reverse=True)
+    return existing[0] if existing else raw_dir / f"{instrument_id.lower()}_daily.csv"
+
+
+def _integrity(instrument_id: str) -> list[tuple[str, Any]]:
+    """(lineage name, IntegrityResult) for every registered lineage, on the series the models
+    read (``load_instrument_data``)."""
+    from rita.core.data_integrity import check_window
+    from rita.core.data_loader import load_instrument_data
+
+    close = load_instrument_data(instrument_id)["Close"]
+    # only lineages with a fixed training end have a window to check here; a fractional (pipeline)
+    # lineage is checked per model, from its own derived split, when Jarvis prepares it
+    return [(lin.name, check_window(close, lin.train_end))
+            for lin in get_settings().goal_selection.model_lineages if lin.train_end is not None]
+
+
+def rewrite_history_if_broken(
+    instrument_id: str, yf_ticker: str, downloader: Any = None,
+) -> dict[str, Any]:
+    """F44 P3 step 0 (design rev 1 A6, rev 3 N5, N10).
+
+    Runs the request-time ``data_integrity`` rule (a bar after a lineage's ``train_end`` whose
+    |ln r| exceeds the instrument's own pre-``train_end`` max) on the instrument's series.  Only
+    when it FAILS: re-download the full history split-adjusted (``auto_adjust=True``) from the
+    first stored date, replace the raw CSV, re-check, and write the rewrite marker
+    (``ModelArtifactRepository.write_rewrite_marker``).  The marker invalidates every registered
+    lineage for this instrument (``retrain_needed``) — its models saw the old data — whether or
+    not the rewritten series now passes.  Instruments that pass are not touched.
+
+    Called from ``refresh_all`` (skill / onboarding refresh) and the skill directly; never from
+    request-time selection code.  ``downloader`` defaults to ``yfinance.download`` (tests inject).
+    """
+    from rita.core.data_loader import load_ohlcv_csv
+    from rita.repositories.model_artifact import ModelArtifactRepository
+
+    instrument_id = instrument_id.upper()
+    lineages = get_settings().goal_selection.model_lineages
+    raw_path = _raw_target_path(instrument_id)
+    if not lineages or not raw_path.exists():
+        return {"instrument": instrument_id, "checked": False, "rewritten": False}
+    before = _integrity(instrument_id)
+    if all(res.passed for _n, res in before):
+        return {"instrument": instrument_id, "checked": True, "rewritten": False}
+
+    if downloader is None:
+        import yfinance as yf
+        downloader = yf.download
+    first = load_ohlcv_csv(str(raw_path)).index.min().strftime("%Y-%m-%d")
+    df = downloader(yf_ticker, start=first, interval="1d", auto_adjust=True, progress=False)
+    if df is None or len(df) == 0:
+        raise RuntimeError(f"full-history download for {yf_ticker} returned no rows")
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = [col[0] if isinstance(col, tuple) else col for col in df.columns]
+    df = df.dropna(subset=["Close"])
+    if df.index.tz is not None:
+        df.index = df.index.tz_localize(None)
+    df.index.name = "date"
+    df.to_csv(raw_path)
+
+    after = _integrity(instrument_id)
+    after_passed = all(res.passed for _n, res in after)
+    marker = {
+        "instrument": instrument_id,
+        "ticker": yf_ticker,
+        "rewritten_at": datetime.now(timezone.utc).isoformat(),
+        "reason": "data_integrity",
+        "raw_file": raw_path.name,
+        "rows": int(len(df)),
+        "first_date": str(df.index.min().date()),
+        "last_date": str(df.index.max().date()),
+        "integrity_before": {n: res.detail() for n, res in before if not res.passed},
+        "integrity_after_passed": after_passed,
+        "integrity_after": {n: res.detail() for n, res in after if not res.passed},
+        "lineages_invalidated": [lin.name for lin in lineages],
+    }
+    ModelArtifactRepository.from_settings().write_rewrite_marker(instrument_id, marker)
+    log.info("data_refresh.history_rewritten", instrument=instrument_id, rows=len(df),
+             integrity_after_passed=after_passed)
+    return {"instrument": instrument_id, "checked": True, "rewritten": True,
+            "integrity_after_passed": after_passed, "rows": int(len(df))}
 
 
 # ── rebuild_input ─────────────────────────────────────────────────────────────
@@ -356,6 +462,13 @@ def refresh_all(db: Session) -> list[dict[str, Any]]:
             # Fetch new raw data
             _raw_path, raw_rows_added = fetch_and_write_raw(instrument_id, yf_ticker, last_date)
 
+            # F44 P3 step 0: rewrite the full history only if the stored series is broken
+            try:
+                rewrite_history_if_broken(instrument_id, yf_ticker)
+            except Exception as exc:  # noqa: BLE001 — never aborts the append refresh
+                log.warning("data_refresh.rewrite_failed", instrument=instrument_id,
+                            error=str(exc))
+
             # Rebuild normalized input CSV
             rebuild_input(instrument_id)
 
@@ -393,4 +506,60 @@ def refresh_all(db: Session) -> list[dict[str, Any]]:
                 "error": str(exc),
             })
 
+    return results
+
+
+# ── refresh_fx (F44 P2) ───────────────────────────────────────────────────────
+
+FX_SEED_DAYS = 400  # first run: ~13 months of daily rates
+
+
+def refresh_fx(db: Session, downloader: Any = None) -> list[dict[str, Any]]:
+    """Fetch daily FX rates (EUR→INR, EUR→USD) from yfinance into ``market_data_cache``.
+
+    Called **only** by the ``/refresh-all-instruments-data`` skill run — deliberately NOT by
+    ``refresh_all()``, which is also reachable from a request
+    (``api/v1/workflow/instrument_onboard.py``); request code never fetches FX (org.md §3,
+    Design Review A6a).  Rows: ``underlying = FX_EURINR`` / ``FX_EURUSD``, close = units of
+    quote per 1 EUR.  Incremental (last cached date + 1 → today); insert-only through
+    ``MarketDataCacheRepository.add_daily_rows``.  Per-pair errors are recorded, never raised.
+
+    ``downloader`` defaults to ``yfinance.download`` (injectable for tests).
+    """
+    from rita.repositories.market_data import MarketDataCacheRepository
+    from rita.services.fx_service import FX_YF_TICKERS
+
+    if downloader is None:
+        import yfinance as yf
+        downloader = yf.download
+
+    repo = MarketDataCacheRepository(db)
+    results: list[dict[str, Any]] = []
+    for underlying, ticker in FX_YF_TICKERS.items():
+        try:
+            last = repo.find_latest(underlying)
+            start = (last.date + timedelta(days=1)) if last is not None else date.today() - timedelta(days=FX_SEED_DAYS)
+            if last is not None and last.date >= date.today():
+                results.append({"pair": underlying, "ticker": ticker, "rows_inserted": 0,
+                                "status": "current", "error": None})
+                continue
+            df = downloader(ticker, start=start.strftime("%Y-%m-%d"), interval="1d",
+                            auto_adjust=True, progress=False)
+            rows: list[tuple[date, float, float, float, float]] = []
+            if df is not None and len(df) > 0:
+                if isinstance(df.columns, pd.MultiIndex):
+                    df.columns = [col[0] if isinstance(col, tuple) else col for col in df.columns]
+                df = df.dropna(subset=["Close"])
+                for ts, r in df.iterrows():
+                    c = float(r["Close"])
+                    rows.append((ts.date(), float(r.get("Open", c)), float(r.get("High", c)),
+                                 float(r.get("Low", c)), c))
+            inserted = repo.add_daily_rows(underlying, rows)
+            results.append({"pair": underlying, "ticker": ticker, "rows_inserted": inserted,
+                            "status": "ok", "error": None})
+            log.info("data_refresh.fx_done", pair=underlying, inserted=inserted)
+        except Exception as exc:
+            log.warning("data_refresh.fx_error", pair=underlying, error=str(exc))
+            results.append({"pair": underlying, "ticker": ticker, "rows_inserted": 0,
+                            "status": "error", "error": str(exc)})
     return results

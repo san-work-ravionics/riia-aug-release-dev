@@ -11,9 +11,13 @@ POST /api/v1/portfolio/backtest
 GET  /api/v1/portfolio/summary          FnO overview KPI cards
 GET  /api/v1/portfolio/price-history    Price chart for Risk-Reward section
 GET  /api/v1/portfolio/hedge-history    Historical hedge suggestions list
-GET  /api/v1/portfolio/man-groups       Manoeuvre group list
-POST /api/v1/portfolio/man-snapshot     Record snapshot on manoeuvre apply
-GET  /api/v1/portfolio/man-pnl-history  P&L history chart
+GET  /api/v1/portfolio/man-groups       Manoeuvre group list; with ?month=&und= the saved group setup
+PUT  /api/v1/portfolio/man-groups       Save group setup for one underlying + month
+PUT  /api/v1/portfolio/man-closed-legs  Record today's closed legs of one und + month per group;
+                                        F47 P1: also schedules the Kite event capture of that tile
+GET  /api/v1/portfolio/man-closed-legs  Every stored closed leg of one und + month (?month=&und=)
+GET  /api/v1/portfolio/man-pnl-history  P&L history; with ?month=&und= the Manoeuvre group/total history
+PUT  /api/v1/portfolio/man-pnl-history  Record today's Manoeuvre P&L per group + month total
 GET  /api/v1/portfolio/man-daily-status Today's manoeuvre + snapshot status
 POST /api/v1/portfolio/man-daily-snapshot Record daily portfolio snapshot
 
@@ -26,12 +30,20 @@ from datetime import date as _date
 from typing import Any, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from rita.database import get_db
 from rita.logging_config import log_event
+from rita.schemas.man_closed_leg import ManClosedLegsRecordRequest
+from rita.schemas.man_group_assignment import ManGroupsSaveRequest
+from rita.schemas.man_pnl_history import ManPnlRecordRequest
+from rita.services.fno_position_label import position_full_label
+from rita.services.man_closed_leg_service import ManClosedLegService
+from rita.services.man_event_capture import run_capture_task
+from rita.services.man_group_service import ManGroupService
+from rita.services.man_pnl_history_service import ManPnlHistoryService
 
 log = structlog.get_logger()
 
@@ -74,7 +86,7 @@ def get_portfolio_overview(instruments: str | None = None) -> dict[str, Any]:
 
 
 @router.post("/backtest")
-def run_portfolio_backtest(req: PortfolioBacktestRequest) -> dict[str, Any]:
+def run_portfolio_backtest(req: PortfolioBacktestRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
     """Run a portfolio backtest for the selected instruments.
 
     For each instrument the most recent trained DDQN model is loaded and run
@@ -85,12 +97,14 @@ def run_portfolio_backtest(req: PortfolioBacktestRequest) -> dict[str, Any]:
     for the cumulative return chart.
     """
     from rita.core.portfolio_engine import portfolio_backtest
+    from rita.services.fx_service import FxService
     try:
         return portfolio_backtest(
             instruments=req.instruments,
             allocations_eur=req.allocations_eur,
             start_date=req.start_date,
             end_date=req.end_date,
+            fx_eur_per_unit=FxService(db).eur_per_unit(),  # F44 P2: cached rates, no static table
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -111,11 +125,8 @@ def _position_to_row(r: Any) -> dict[str, Any]:
     exp  = (r.expiry[:3].upper() if r.expiry and len(r.expiry) >= 3 else "---")
     currency = getattr(r, "currency", "INR") or "INR"
     lot_size = getattr(r, "lot_size", 1) or 1
-    if r.option_type:
-        strike_str = str(int(r.strike)) if r.strike and r.strike == int(r.strike) else str(r.strike)
-        full = f"{r.underlying} {strike_str} {r.option_type} {exp}"
-    else:
-        full = f"{r.underlying} FUT {exp}"
+    # F46 P2 (R3): one helper builds `full` for DB rows and Kite live legs (lotKey parity).
+    full = position_full_label(r.underlying, r.option_type, r.strike, exp)
     return {
         "instrument":   r.instrument,
         "full":         full,
@@ -296,13 +307,27 @@ def hedge_history(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
         return []
 
 
-@router.get("/man-groups")
-def man_groups(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    """Manoeuvre group list for the Manoeuvre section selector.
+@router.get("/man-groups", response_model=None)
+def man_groups(
+    month: Optional[str] = Query(default=None, max_length=8),
+    und: Optional[str] = Query(default=None, max_length=32),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]] | dict[str, Any]:
+    """Manoeuvre groups.
 
-    Aggregates portfolio records by group_name to return group summaries.
-    Returns an empty list when no portfolio records exist.
+    With ``month`` and ``und``: the saved group setup for that tile,
+    ``{"groupState": {...}, "assign": {...}}`` (read by manoeuvre.js manLoad()).
+    404 when nothing is saved yet, so the page falls back to its browser copy.
+
+    Without them: group summaries aggregated from portfolio records (empty list
+    when there are none).
     """
+    if month and und:
+        saved = ManGroupService(db).load(und, month)
+        if saved is None:
+            raise HTTPException(status_code=404, detail="no saved groups")
+        return saved.model_dump(by_alias=True)
+
     from rita.services.portfolio_service import PortfolioService
 
     try:
@@ -336,26 +361,47 @@ def man_groups(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     return result
 
 
-class _ManSnapshotRequest(BaseModel):
-    group_name: str = ""
-    notes: str = ""
-
-
-@router.post("/man-snapshot")
-def man_snapshot(
-    req: _ManSnapshotRequest = _ManSnapshotRequest(),
+@router.put("/man-groups")
+def save_man_groups(
+    req: ManGroupsSaveRequest,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Record a portfolio snapshot when a manoeuvre is applied.
+    """Save the group setup (group names/views + lot→group assignments) for one
+    underlying + expiry month. Sent by manoeuvre.js manSave() on every change."""
+    saved = ManGroupService(db).save(req)
+    log_event(log, "info", "man_groups.saved", und=req.und, month=req.month, lots=len(req.assign))
+    return saved.model_dump(by_alias=True)
 
-    Accepts an optional body; returns 200 on success.  The snapshot records
-    the current P&L state for audit purposes.
-    """
-    return {
-        "status": "ok",
-        "group_name": req.group_name,
-        "recorded_at": _date.today().isoformat(),
-    }
+
+@router.put("/man-closed-legs")
+def record_man_closed_legs(
+    req: ManClosedLegsRecordRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Record today's closed legs (Kite net quantity 0) of one underlying + month, each against the
+    group its lots were in, so the group P&L keeps the realised P&L after the leg is gone from Kite.
+    A later call on the same day replaces that day's rows. Sent by manoeuvre.js after each refresh.
+
+    F47 Phase 1: after the closed legs are stored (first, synchronously, unchanged), the Kite
+    event capture of this tile (``/trades`` → ``man_events``, regroup, rolls) is scheduled as a
+    background task with its own DB session; it never fails this call. ``events_capture`` is an
+    additive key the page ignores."""
+    ManClosedLegService(db).record(req)
+    log_event(log, "info", "man_closed_legs.recorded", und=req.und, month=req.month, legs=len(req.legs))
+    background_tasks.add_task(run_capture_task, req.und.strip().upper(), req.month.strip().upper())
+    return {"status": "ok", "date": _date.today().isoformat(), "events_capture": "scheduled"}
+
+
+@router.get("/man-closed-legs")
+def man_closed_legs(
+    month: str = Query(..., min_length=1, max_length=8),
+    und: str = Query(..., min_length=1, max_length=32),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Every stored closed leg of one underlying + month: ``{"legs": [{instrument, full, group_id,
+    lot_count, realised_pnl, closed_on, source}]}`` ordered by close date (read by manoeuvre.js)."""
+    return ManClosedLegService(db).list_for(und, month).model_dump()
 
 
 class _AdjustPositionRequest(BaseModel):
@@ -363,6 +409,7 @@ class _AdjustPositionRequest(BaseModel):
     month: str = ""
     action: str = ""
     lot_key: str = ""
+    und: str = ""                       # F47 P1: optional; derived from lot_key when absent
     from_group: str = ""
     to_group: str = ""
     nifty_spot: Optional[float] = None
@@ -378,7 +425,14 @@ def adjust_position_action(
 
     Injects server-side timestamp; JS payload does not send it.
     Returns status ok + manoeuvre_id on success, error + detail on failure.
+
+    F47 Phase 1: the underlying is stored in ``manoeuvres.und`` (explicit supported ``und`` →
+    first token of ``lot_key`` → parsed tradingsymbol → NULL), and assign / unassign / remove are
+    mirrored into the Manoeuvre event history in a separate try/except — the response and the
+    action log are unchanged when the mirror fails.
     """
+    from rita.config import get_settings
+    from rita.services.man_event_builder import derive_und
     from rita.services.manoeuvre_service import ManoeuvreService
     from rita.schemas.manoeuvres import ManoeuvreCreate
     from datetime import datetime, timezone, date as _date_type
@@ -400,22 +454,48 @@ def adjust_position_action(
             to_group=req.to_group or None,
             nifty_spot=req.nifty_spot,
             banknifty_spot=req.banknifty_spot,
+            und=derive_und(req.lot_key, req.und,
+                           get_settings().integrations.kite_index_quote_symbols.keys()),
         )
         svc = ManoeuvreService(db)
         result = svc.record(payload)
+        _mirror_page_action(db, payload, result.manoeuvre_id)
         return {"status": "ok", "manoeuvre_id": result.manoeuvre_id}
     except Exception as exc:
         _log.error("adjust_position_action_failed", error=str(exc))
         return {"status": "error", "detail": str(exc)}
 
 
-@router.get("/man-pnl-history")
-def man_pnl_history(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    """P&L history for the Manoeuvre P&L chart.
+def _mirror_page_action(db: Session, payload: Any, manoeuvre_id: Any) -> None:
+    """F47 P1: mirror a page action into man_events; a failure is logged and rolled back only."""
+    try:
+        from rita.services.man_event_service import ManEventService
+        ManEventService(db).record_page_action(payload, str(manoeuvre_id))
+    except Exception as exc:  # never fail the action log
+        db.rollback()
+        log.warning("man_events.page_action_failed", error=type(exc).__name__)
 
-    Returns daily portfolio P&L records ordered by date ascending.
-    Returns an empty list when no data is available.
+
+@router.get("/man-pnl-history", response_model=None)
+def man_pnl_history(
+    month: Optional[str] = Query(default=None, max_length=8),
+    und: Optional[str] = Query(default=None, max_length=32),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]] | dict[str, Any]:
+    """P&L history.
+
+    With ``month`` and ``und``: the Manoeuvre history of that tile from
+    ``man_pnl_history``, ``{"days": [{date, groups: [ManPnlPoint], total}],
+    "portfolio": [{date, pnl_now, tiles}]}`` ordered by date (read by
+    manoeuvre.js manLoadHistory()). ``portfolio`` is the whole-book line: the
+    sum of every tile's month total on each recorded day.
+
+    Without them: daily portfolio P&L records ordered by date ascending
+    (empty list when no data is available).
     """
+    if month and und:
+        return ManPnlHistoryService(db).history(und, month).model_dump()
+
     from rita.services.portfolio_service import PortfolioService
 
     try:
@@ -434,6 +514,20 @@ def man_pnl_history(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
         ]
     except Exception:
         return []
+
+
+@router.put("/man-pnl-history")
+def record_man_pnl_history(
+    req: ManPnlRecordRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Record today's Manoeuvre P&L for one underlying + month: one point per group
+    plus the month total. A later call on the same day replaces that day's points.
+    Sent by manoeuvre.js after each Refresh from Zerodha and on Save Snapshot."""
+    ManPnlHistoryService(db).record(req)
+    log_event(log, "info", "man_pnl_history.recorded", und=req.und, month=req.month,
+              groups=len(req.groups))
+    return {"status": "ok", "date": _date.today().isoformat()}
 
 
 @router.get("/man-daily-status")

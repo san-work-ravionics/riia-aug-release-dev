@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import logging
 import logging.handlers
+import os
 import pathlib
+import time
 from datetime import datetime, timezone
 
 import structlog
@@ -56,6 +58,80 @@ class _PrefixFilter(logging.Filter):
         return any(event.startswith(p) for p in self._prefixes)
 
 
+class RedactKiteCallbackQueryFilter(logging.Filter):
+    """F46: strip the query string from uvicorn access-log lines for the Kite callback path.
+
+    uvicorn's access record is ``'%s - "%s %s HTTP/%s" %d'`` with args
+    ``(client_addr, method, full_path, http_version, status_code)``; ``full_path`` includes the
+    query, which for the Kite callback carries the one-time ``request_token``. Any other path
+    that carries ``request_token=`` is stripped too. The record is kept (not dropped).
+    """
+
+    def __init__(self, callback_path: str) -> None:
+        super().__init__()
+        self._callback_path = callback_path.rstrip("/") or "/"
+
+    def _redact(self, full_path: str) -> str:
+        path, sep, query = full_path.partition("?")
+        if not sep:
+            return full_path
+        if path.rstrip("/") == self._callback_path or "request_token" in query:
+            return f"{path}?[redacted]"
+        return full_path
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            args = record.args
+            if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+                redacted = self._redact(args[2])
+                if redacted != args[2]:
+                    record.args = args[:2] + (redacted,) + args[3:]
+        except Exception:
+            pass  # a logging filter must never break logging
+        return True
+
+
+def install_access_log_redaction(callback_path: str) -> None:
+    """Attach ``RedactKiteCallbackQueryFilter`` to the ``uvicorn.access`` logger. Idempotent.
+
+    Logger-level filters survive uvicorn's own dictConfig (it replaces handlers, not filters),
+    so calling this at app import time and again at startup is safe.
+    """
+    access = logging.getLogger("uvicorn.access")
+    if any(isinstance(f, RedactKiteCallbackQueryFilter) for f in access.filters):
+        return
+    access.addFilter(RedactKiteCallbackQueryFilter(callback_path))
+
+
+class _SafeRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """RotatingFileHandler that survives a failed rollover (Windows).
+
+    On Windows the rename in doRollover raises PermissionError (WinError 32) when
+    another process still has the log file open. The stock handler then retries on
+    every record and floods stderr with "Logging error" tracebacks. Here a failed
+    rollover keeps writing to the current file and retries after a back-off.
+    """
+
+    _RETRY_AFTER_S = 60.0
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._blocked_until = 0.0
+
+    def shouldRollover(self, record: logging.LogRecord) -> bool:
+        if time.monotonic() < self._blocked_until:
+            return False
+        return super().shouldRollover(record)
+
+    def doRollover(self) -> None:
+        try:
+            super().doRollover()
+        except OSError:
+            self._blocked_until = time.monotonic() + self._RETRY_AFTER_S
+            if self.stream is None:
+                self.stream = self._open()
+
+
 def configure_logging(log_level: str = "info") -> None:
     """Configure stdlib logging (4 rotating JSONL handlers) and structlog.
 
@@ -66,6 +142,7 @@ def configure_logging(log_level: str = "info") -> None:
     level = getattr(logging, log_level.upper(), logging.INFO)
 
     root = logging.getLogger()
+    # baseFilename is always absolute, so compare absolute paths (a relative path never matched).
     existing_filenames = {getattr(h, "baseFilename", None) for h in root.handlers}
 
     log_dir = pathlib.Path("logs")
@@ -84,10 +161,10 @@ def configure_logging(log_level: str = "info") -> None:
     )
 
     for filename, prefix in _FILE_MAP.items():
-        filepath = str(log_dir / filename)
+        filepath = os.path.abspath(log_dir / filename)
         if filepath in existing_filenames:
             continue
-        handler = logging.handlers.RotatingFileHandler(
+        handler = _SafeRotatingFileHandler(
             filepath, maxBytes=10 * 1024 * 1024, backupCount=7, encoding="utf-8"
         )
         handler.setFormatter(json_formatter)

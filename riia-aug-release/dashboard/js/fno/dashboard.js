@@ -3,97 +3,7 @@ import { state, activePositions } from './state.js';
 import { fmtPnl, pnlClass } from './utils.js';
 import { loadHistory } from './rr.js';
 import { t } from '../shared/i18n.js';
-
-export function renderDashboard() {
-  renderGeoOverview();
-}
-
-// Currency symbol map
-const _CUR_SYM = { EUR: '€', USD: '$', INR: '₹' };
-const _REGION_LABELS = { India: 'India', US: 'United States', EU: 'Europe', Other: 'Other' };
-
-function _signalFromChg(chg) {
-  if (chg > 0.3)  return { label: 'Bullish', cls: 'pos' };
-  if (chg < -0.3) return { label: 'Bearish', cls: 'neg' };
-  return { label: 'Neutral', cls: 'neu' };
-}
-
-function _fmtClose(close, currency) {
-  const sym = _CUR_SYM[currency] || '₹';
-  return sym + Number(close).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-export function renderGeoOverview() {
-  const el = document.getElementById('fno-geo-overview');
-  if (!el) return;
-
-  const mkt = state.marketData || {};
-  const regionOrder = ['India', 'US', 'EU', 'Other'];
-  const _REGION_CUR = { India: 'INR', US: 'USD', EU: 'EUR', Other: 'INR' };
-
-  // Use DB portfolio instruments; fall back to deriving from positions+marketData
-  let instruments = state.portfolioGeoInstruments;
-  if (!instruments?.length) {
-    const instMeta = {};
-    for (const p of (state.positions || [])) {
-      if (!instMeta[p.und]) instMeta[p.und] = { id: p.und, name: p.full || p.und, region: p.region || 'Other' };
-    }
-    for (const key of Object.keys(mkt)) {
-      if (!instMeta[key]) {
-        const d = mkt[key]; const cur = d.currency || 'INR';
-        instMeta[key] = { id: key, name: key, region: cur === 'EUR' ? 'EU' : cur === 'USD' ? 'US' : 'India' };
-      }
-    }
-    instruments = Object.values(instMeta);
-  }
-  if (!instruments.length) {
-    el.innerHTML = '<div style="font-size:12px;color:var(--t3);font-family:var(--fm)">No market data</div>';
-    return;
-  }
-
-  // Group by region
-  const byRegion = {};
-  for (const inst of instruments) {
-    const r = inst.region || 'Other';
-    if (!byRegion[r]) byRegion[r] = [];
-    byRegion[r].push(inst);
-  }
-
-  const activeUnd = state.currentUnd || 'ALL';
-  const cards = regionOrder.filter(r => byRegion[r]?.length).map(r => {
-    const label = _REGION_LABELS[r] || r;
-    const items = byRegion[r].map(inst => {
-      const id = inst.id;
-      const d = mkt[id];
-      const isActive = id === activeUnd;
-      const activeCls = isActive ? ' geo-kpi-active' : '';
-      if (!d) {
-        return `<div class="kpi geo-kpi${activeCls}" style="padding:6px 8px" data-id="${id}" onclick="setUnderlying('${id}')">
-          <div class="kpi-label" style="font-size:10px;font-weight:600;line-height:1.3;min-height:2.6em">${inst.name}</div>
-          <div class="kpi-value" style="font-size:13px">—</div>
-          <div class="kpi-delta" style="font-size:10px">—</div>
-        </div>`;
-      }
-      const chg = parseFloat(d.chgFromOpen || 0);
-      const { label: sig, cls } = _signalFromChg(chg);
-      const currency = d.currency || _REGION_CUR[r] || 'INR';
-      const priceStr = _fmtClose(d.close, currency);
-      return `<div class="kpi geo-kpi${activeCls}" style="padding:6px 8px" data-id="${id}" onclick="setUnderlying('${id}')">
-        <div class="kpi-label" style="font-size:10px;font-weight:600;line-height:1.3;min-height:2.6em">${inst.name}</div>
-        <div class="kpi-value ${cls}" style="font-size:13px">${priceStr}</div>
-        <div class="kpi-delta ${cls}" style="font-size:10px">${sig}</div>
-      </div>`;
-    }).join('');
-    return `<div class="card">
-      <div class="card-hdr" style="padding:8px 14px 4px">
-        <span class="card-title" style="font-size:12px">${label}</span>
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(80px,1fr));gap:6px;padding:4px 0">${items}</div>
-    </div>`;
-  }).join('');
-
-  el.innerHTML = cards || '<div style="font-size:12px;color:var(--t3);font-family:var(--fm)">No portfolio — add instruments in My Portfolio</div>';
-}
+import { CCY_SYMBOL, pSym, portfolioTotal } from '../shared/portfolio-currency.js';
 
 export function renderDashKpis() {
   const filtered   = activePositions();
@@ -114,9 +24,9 @@ export function renderDashKpis() {
   const closedCnt = state.closedPositions.filter(p => state.currentUnd === 'ALL' || p.underlying === state.currentUnd).length;
 
   // Portfolio Value from meta
-  const totalVal = state.portfolioMeta?.total_value_eur;
+  const totalVal = portfolioTotal(state.portfolioMeta);   // F44 P2: portfolio currency
   const valStr = totalVal != null
-    ? '€' + parseFloat(totalVal).toLocaleString('en-EU', { maximumFractionDigits: 0 })
+    ? pSym() + parseFloat(totalVal).toLocaleString('en-EU', { maximumFractionDigits: 0 })
     : '—';
   const pnlSign = totalPnl >= 0 ? '+' : '';
   const pnlStr  = pnlSign + totalPnl.toLocaleString('en-EU', { maximumFractionDigits: 0 });
@@ -132,8 +42,9 @@ export function renderDashKpis() {
   `;
 }
 
-function _fmtEur(v) {
-  return '€' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Per-instrument price (legacy equity card): the instrument currency, EUR when unknown
+function _fmtEur(v, ccy) {
+  return (CCY_SYMBOL[ccy] || CCY_SYMBOL.EUR) + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function _renderEquityCard(u, d) {
@@ -141,10 +52,10 @@ function _renderEquityCard(u, d) {
   const retClass = retChg >= 0 ? 'pos' : 'neg';
   return `<div class="kpi" style="border-left:3px solid var(--p03)">
     <div class="kpi-label">${u} · Equity · ${d.date}</div>
-    <div class="kpi-value ${retClass}" style="font-size:18px">${_fmtEur(d.close)}</div>
-    <div class="kpi-delta ${retClass}">${retChg >= 0 ? '▲ +' : '▼ '}${Math.abs(retChg).toFixed(2)}% · from ${_fmtEur(d.prevClose)}</div>
+    <div class="kpi-value ${retClass}" style="font-size:18px">${_fmtEur(d.close, d.currency)}</div>
+    <div class="kpi-delta ${retClass}">${retChg >= 0 ? '▲ +' : '▼ '}${Math.abs(retChg).toFixed(2)}% · from ${_fmtEur(d.prevClose, d.currency)}</div>
     <div class="kpi-sub" style="margin-top:5px;line-height:1.6">
-      H ${_fmtEur(d.high)} · L ${_fmtEur(d.low)}<br>
+      H ${_fmtEur(d.high, d.currency)} · L ${_fmtEur(d.low, d.currency)}<br>
       Vol 30d: ${d.vol_30d != null ? d.vol_30d.toFixed(1) + '%' : '—'} · ${d.shares}
     </div>
   </div>`;

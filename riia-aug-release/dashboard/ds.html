@@ -36,7 +36,7 @@ html{scroll-behavior:smooth}
   --shm:0 4px 12px rgba(0,0,0,.08),0 2px 4px rgba(0,0,0,.05);
 }
 body{background:var(--bg);color:var(--text);font-family:var(--fd);font-size:13px;line-height:1.5;min-height:100vh;}
-.shell{display:grid;grid-template-columns:220px 1fr;grid-template-rows:52px 1fr;min-height:100vh;transition:grid-template-columns .22s cubic-bezier(.4,0,.2,1);}
+.shell{display:grid;grid-template-columns:198px 1fr;grid-template-rows:52px 1fr;min-height:100vh;transition:grid-template-columns .22s cubic-bezier(.4,0,.2,1);}
 .shell.nav-collapsed{grid-template-columns:0px 1fr;}
 .shell.nav-collapsed .sidebar{overflow:hidden;border-right:none;}
 .nav-toggle{display:flex;align-items:center;justify-content:center;width:34px;height:34px;border:1.5px solid var(--border);border-radius:var(--r);background:var(--surface);cursor:pointer;flex-shrink:0;margin-right:10px;transition:background .12s,border-color .12s;}
@@ -316,6 +316,7 @@ tr:hover td{background:var(--surface2);}
     </div>
     <span class="logo-name">RITA</span>
     <span class="logo-sub">DS Lab</span>
+    <span class="logo-sub app-ver">v…</span>
   </a>
   <div class="topbar-mid">
     <span style="font-family:var(--fm);font-size:11px;color:var(--t3)">Data Scientist Workspace · Double DQN · Model Training · Analytics</span>
@@ -472,6 +473,14 @@ tr:hover td{background:var(--surface2);}
           <div class="cfg-hint">Keep highest Sharpe</div>
         </div>
         <div class="cfg-group">
+          <label class="cfg-label">Parameters</label>
+          <select class="cfg-select" id="b-params">
+            <option value="technical" selected>Technical Indicators</option>
+            <option value="asta">ASTA Signals</option>
+          </select>
+          <div class="cfg-hint">Feature set for observation space</div>
+        </div>
+        <div class="cfg-group">
           <label class="cfg-label">Simulation Start</label>
           <input class="cfg-input" id="b-start" type="date" value="2025-08-01">
         </div>
@@ -516,6 +525,14 @@ tr:hover td{background:var(--surface2);}
         <div class="cfg-group">
           <label class="cfg-label">Instrument</label>
           <select class="cfg-select" id="r-instrument"></select>
+        </div>
+        <div class="cfg-group">
+          <label class="cfg-label">Parameters</label>
+          <select class="cfg-select" id="r-params">
+            <option value="technical" selected>Technical Indicators</option>
+            <option value="asta">ASTA Signals</option>
+          </select>
+          <div class="cfg-hint">Which model to load</div>
         </div>
         <div class="cfg-group">
           <label class="cfg-label">Simulation Start</label>
@@ -588,6 +605,32 @@ tr:hover td{background:var(--surface2);}
       <div id="dash-goal">
         <div class="empty" style="padding:16px">No training history found. Run the pipeline first.</div>
       </div>
+    </div>
+  </div>
+
+  <div class="card" id="ds-build-status-card">
+    <div class="card-hdr">
+      <span class="card-title">Instrument Model Build Status</span>
+      <span id="ds-build-status-summary" style="font-size:12px;color:var(--t3);margin-left:8px"></span>
+      <span id="ds-preview-label" class="badge bg-secondary ms-2" style="font-size:11px;font-weight:normal"></span>
+    </div>
+    <div class="table-wrap" style="overflow-x:auto;overflow-y:auto;max-height:245px">
+      <table class="table table-sm table-hover" style="width:100%;font-size:13px">
+        <thead style="position:sticky;top:0;z-index:1;background-color:var(--card-bg,#fff)">
+          <tr>
+            <th style="width:36px">#</th>
+            <th>Symbol</th>
+            <th>Name</th>
+            <th>Status</th>
+            <th>Last Trained</th>
+            <th>Version</th>
+            <th>Model File</th>
+          </tr>
+        </thead>
+        <tbody id="ds-instrument-build-table-body">
+          <tr><td colspan="7" class="empty" style="padding:12px">Loading…</td></tr>
+        </tbody>
+      </table>
     </div>
   </div>
 </div>
@@ -1342,6 +1385,11 @@ tr:hover td{background:var(--surface2);}
     <div class="tbl-wrap" id="mau-history-wrap"><div class="empty">Loading…</div></div>
   </div>
 
+  <div class="card" style="margin-bottom:14px">
+    <div class="card-hdr"><span class="card-title">Model Runs Comparison</span><span class="card-sub">last 10 runs — best metric per column highlighted</span></div>
+    <div class="tbl-wrap" id="mau-compare-wrap"><div class="empty">Loading…</div></div>
+  </div>
+
   <div class="card">
     <div class="card-hdr"><span class="card-title">Step Execution Log</span><span class="card-sub">recent 40 step entries</span></div>
     <div class="tbl-wrap" id="mau-steplog-wrap"><div class="empty">Loading…</div></div>
@@ -1703,5 +1751,6 @@ tr:hover td{background:var(--surface2);}
   });
 })();
 </script>
+<script>fetch('/health').then(r=>r.json()).then(d=>{document.querySelectorAll('.app-ver').forEach(e=>e.textContent='v'+d.version)}).catch(()=>{})</script>
 </body>
 </html>

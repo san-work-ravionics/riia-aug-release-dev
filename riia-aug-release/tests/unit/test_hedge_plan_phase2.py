@@ -46,8 +46,11 @@ import pytest
 # Exact patch paths — derived from imports in fno_hedge_plan.py
 # ---------------------------------------------------------------------------
 
-_PATCH_KEY_REPO   = "rita.api.experience.fno_hedge_plan.UserPortfolioKeyRepo"
-_PATCH_HEDGE_REPO = "rita.api.experience.fno_hedge_plan.UserHedgePlanRepo"
+_PATCH_KEY_REPO   = "rita.services.hedge_plan_service.UserPortfolioKeyRepo"  # F44 P1: GET logic moved to HedgePlanService
+_PATCH_HEDGE_REPO = "rita.services.hedge_plan_service.UserHedgePlanRepo"  # F44 P1: GET logic moved to HedgePlanService
+# F40: PUT logic lives in HedgePlanService — patch the repos where the service imports them
+_PATCH_SVC_KEY_REPO = "rita.services.hedge_plan_service.UserPortfolioKeyRepo"
+_PATCH_SVC_HEDGE_REPO = "rita.services.hedge_plan_service.UserHedgePlanRepo"
 
 
 # ---------------------------------------------------------------------------
@@ -84,6 +87,8 @@ def _make_plan(
     plan.coverage    = coverage
     plan.scenario_tab = scenario_tab
     plan.duration    = duration
+    plan.last_step   = "exposure"
+    plan.selections  = None
     plan.updated_at  = updated_at or _NOW
     return plan
 
@@ -220,8 +225,8 @@ class TestPutHedgePlanAcceptsEmptyHedgedIds:
             duration="1y",
         )
         with (
-            patch(_PATCH_KEY_REPO) as mock_key_cls,
-            patch(_PATCH_HEDGE_REPO) as mock_hedge_cls,
+            patch(_PATCH_SVC_KEY_REPO) as mock_key_cls,
+            patch(_PATCH_SVC_HEDGE_REPO) as mock_hedge_cls,
         ):
             mock_key_cls.return_value.find_by_user_id.return_value = _make_key()
             mock_hedge_cls.return_value.upsert.return_value = None
@@ -283,3 +288,77 @@ class TestGetHedgePlan404DetailMessage:
             f"Expected 200 null when no plan exists, got {resp.status_code}: {resp.text}"
         )
         assert resp.json() is None
+
+
+# ---------------------------------------------------------------------------
+# F39 Phase 3 — Save step: last_step round trip, validation, single commit
+# ---------------------------------------------------------------------------
+
+class TestPutHedgePlanLastStep:
+    """The Save step PUTs last_step='save'; autosave PUTs the current step."""
+
+    @pytest.fixture(autouse=True)
+    def _auth(self, client):
+        _override_auth()
+        yield
+        _clear_auth()
+
+    def _put(self, client, db_session, body, persisted):
+        with (
+            patch(_PATCH_SVC_KEY_REPO) as mock_key_cls,
+            patch(_PATCH_SVC_HEDGE_REPO) as mock_hedge_cls,
+            patch.object(db_session, "commit", wraps=db_session.commit) as commit_spy,
+        ):
+            mock_key_cls.return_value.find_by_user_id.return_value = _make_key()
+            mock_hedge_cls.return_value.find_by_key_id.return_value = persisted
+            resp = client.put("/api/v1/experience/fno/hedge-plan", json=body)
+            upserted = mock_hedge_cls.return_value.upsert.call_args
+        return resp, commit_spy, upserted
+
+    def test_put_last_step_save_round_trip_single_commit(self, client, db_session):
+        persisted = _make_plan(hedged_ids=["ASML"], coverage=70, scenario_tab="collar")
+        persisted.last_step = "save"
+        resp, commit_spy, upserted = self._put(
+            client,
+            db_session,
+            {"hedged_ids": ["ASML"], "coverage": 70, "scenario_tab": "collar", "last_step": "save"},
+            persisted,
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["last_step"] == "save"
+        assert upserted.args[0].last_step == "save"
+        assert commit_spy.call_count == 1  # ADR-001: exactly one commit
+
+    def test_put_unknown_last_step_is_treated_as_omitted_preserve(self, client, db_session):
+        persisted = _make_plan()
+        resp, _, upserted = self._put(
+            client,
+            db_session,
+            {"hedged_ids": [], "coverage": 50, "scenario_tab": "pp", "last_step": "bogus"},
+            persisted,
+        )
+        assert resp.status_code == 200, resp.text
+        assert upserted.args[0].last_step is None  # F40: unknown = preserve stored value
+
+    def test_put_without_last_step_preserves_stored_value(self, client, db_session):
+        persisted = _make_plan()
+        resp, _, upserted = self._put(
+            client,
+            db_session,
+            {"hedged_ids": ["TCS"], "coverage": 50, "scenario_tab": "ps"},
+            persisted,
+        )
+        assert resp.status_code == 200, resp.text
+        assert upserted.args[0].last_step is None  # F40: omitted = preserve (repo keeps stored value)
+
+    def test_get_returns_saved_last_step(self, client):
+        persisted = _make_plan()
+        persisted.last_step = "whatif"
+        with (
+            patch(_PATCH_KEY_REPO) as mock_key_cls,
+            patch(_PATCH_HEDGE_REPO) as mock_hedge_cls,
+        ):
+            mock_key_cls.return_value.find_by_user_id.return_value = _make_key()
+            mock_hedge_cls.return_value.find_by_key_id.return_value = persisted
+            resp = client.get("/api/v1/experience/fno/hedge-plan")
+        assert resp.json()["last_step"] == "whatif"

@@ -1,0 +1,116 @@
+"""Unit tests — F46 Phase 4: POST /api/v1/workflow/fno/experiment-fetch-data.
+
+Covers auth check, Kite error propagation, happy-path CSV write, and default days.
+All Kite HTTP is mocked at KiteClient.historical_day_candles level.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from rita.services.kite_client import KiteResult
+
+_ENDPOINT = "/api/v1/workflow/fno/experiment-fetch-data"
+_KCF = "rita.api.v1.workflow.fno_experiment_fetch.KiteGatewayClient.from_settings"
+_SETTINGS = "rita.api.v1.workflow.fno_experiment_fetch.get_settings"
+
+
+def _client(candles=None, reason=None):
+    c = MagicMock()
+    if reason:
+        c.historical_day_candles.return_value = KiteResult(reason=reason)
+    else:
+        c.historical_day_candles.return_value = KiteResult(data=candles or [])
+    return c
+
+
+def _candle(d: str = "2026-11-01") -> list:
+    return [d, 24000.0, 24100.0, 23900.0, 24050.0, 100000]
+
+
+# ── 401 when no JWT ───────────────────────────────────────────────────────────
+
+def test_requires_auth(client):
+    r = client.post(_ENDPOINT, json={})
+    assert r.status_code == 401
+
+
+# ── Kite error returns 503 ────────────────────────────────────────────────────
+
+def test_kite_not_logged_in_returns_503(client, api_user):
+    from rita.auth import get_current_user
+    from rita.main import app
+    app.dependency_overrides[get_current_user] = lambda: api_user
+    try:
+        with patch(_KCF, return_value=_client(reason="not_logged_in")):
+            with patch(_SETTINGS) as ms:
+                ms.return_value.data.input_dir = "/tmp/testdata"
+                r = client.post(_ENDPOINT, json={})
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+    assert r.status_code == 503
+    assert "kite_not_logged_in" in r.json()["detail"]
+
+
+# ── Happy path: CSV written, rows returned ────────────────────────────────────
+
+def test_happy_path_writes_csv_and_returns_rows(client, api_user, tmp_path):
+    from rita.auth import get_current_user
+    from rita.main import app
+    app.dependency_overrides[get_current_user] = lambda: api_user
+    candles = [_candle(f"2026-11-{i:02d}") for i in range(1, 6)]
+    try:
+        with patch(_KCF, return_value=_client(candles=candles)):
+            with patch(_SETTINGS) as ms:
+                ms.return_value.data.input_dir = str(tmp_path)
+                r = client.post(_ENDPOINT, json={})
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["rows"] == 5
+    assert body["file"] == "NIFTY/nifty_experiment_daily.csv"
+    csv_path = tmp_path / "NIFTY" / "nifty_experiment_daily.csv"
+    assert csv_path.exists()
+
+
+# ── Default days: no body → uses 2000 ────────────────────────────────────────
+
+def test_no_body_uses_default_days(client, api_user, tmp_path):
+    from rita.auth import get_current_user
+    from rita.main import app
+    app.dependency_overrides[get_current_user] = lambda: api_user
+    try:
+        with patch(_KCF, return_value=_client(candles=[_candle()])) as kc_mock:
+            with patch(_SETTINGS) as ms:
+                ms.return_value.data.input_dir = str(tmp_path)
+                r = client.post(_ENDPOINT)  # no body
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+    assert r.status_code == 200
+    # days=2000 means from_date ~= today - 4000 days
+    call_kwargs = kc_mock.return_value.historical_day_candles.call_args
+    _token, from_date, to_date = call_kwargs[0]
+    assert (to_date - from_date).days >= 1900
+
+
+# ── Explicit days param ───────────────────────────────────────────────────────
+
+def test_explicit_days_narrows_window(client, api_user, tmp_path):
+    from rita.auth import get_current_user
+    from rita.main import app
+    app.dependency_overrides[get_current_user] = lambda: api_user
+    try:
+        with patch(_KCF, return_value=_client(candles=[_candle()])) as kc_mock:
+            with patch(_SETTINGS) as ms:
+                ms.return_value.data.input_dir = str(tmp_path)
+                r = client.post(_ENDPOINT, json={"days": 100})
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+    assert r.status_code == 200
+    call_kwargs = kc_mock.return_value.historical_day_candles.call_args
+    _token, from_date, to_date = call_kwargs[0]
+    # 100 trading days → from_date = today - 200 calendar days (2*days)
+    assert (to_date - from_date).days <= 210

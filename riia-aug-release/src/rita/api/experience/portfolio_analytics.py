@@ -54,6 +54,7 @@ from rita.schemas.portfolio_analytics import (
     StressEventSchema,
 )
 from rita.schemas.user_portfolio import HoldingItem
+from rita.services.user_portfolio_service import portfolio_currency, portfolio_total
 
 log = structlog.get_logger()
 
@@ -101,6 +102,8 @@ MOCK_PORTFOLIO: dict = {
         "name": "Demo Portfolio",
         "total_value_eur": 50000,
         "updated_at": "2026-01-01T00:00:00",
+        "total_value": 50000,
+        "currency": "EUR",
     },
     "market": {
         "NIFTY": {
@@ -264,6 +267,47 @@ def _latest_close(inst_id: str, by_inst: dict) -> Optional[float]:
         return None
     rec = recs[-1]
     return float(rec.close) if rec.close else None
+
+
+def _monthly_exceedance_probs(
+    inst_id: str, by_inst: dict
+) -> tuple[float | None, float | None, float | None]:
+    """Empirical probability (%) that a monthly move exceeds 1σ, 2σ, 3σ.
+
+    Groups daily closes by year-month, takes the last close per month,
+    computes month-over-month log returns, then counts exceedances.
+    Returns (None, None, None) when fewer than 12 months of data exist.
+    """
+    recs = sorted(by_inst.get(inst_id.upper(), []), key=lambda r: r.date)
+    if not recs:
+        return None, None, None
+
+    month_close: dict[tuple[int, int], float] = {}
+    for r in recs:
+        month_close[(r.date.year, r.date.month)] = float(r.close)
+
+    months = sorted(month_close)
+    if len(months) < 13:  # need at least 12 returns → 13 monthly closes
+        return None, None, None
+
+    closes = [month_close[m] for m in months]
+    returns = [
+        math.log(closes[i] / closes[i - 1])
+        for i in range(1, len(closes))
+        if closes[i - 1] > 0
+    ]
+    if len(returns) < 12:
+        return None, None, None
+
+    sigma = statistics.stdev(returns)
+    if sigma == 0:
+        return None, None, None
+
+    n = len(returns)
+    p1 = round(100.0 * sum(1 for r in returns if abs(r) > sigma) / n, 1)
+    p2 = round(100.0 * sum(1 for r in returns if abs(r) > 2 * sigma) / n, 1)
+    p3 = round(100.0 * sum(1 for r in returns if abs(r) > 3 * sigma) / n, 1)
+    return p1, p2, p3
 
 
 def _build_market_entry(inst_id: str, by_inst: dict) -> MarketEntrySchema:
@@ -590,17 +634,25 @@ def get_portfolio_analytics(
         HoldingItem(**h) if isinstance(h, dict) else h
         for h in (portfolio.holdings or [])
     ]
-    total_value_eur: float = float(portfolio.total_value_eur or 0.0)
+    # F44 P2: amounts are in the portfolio currency (legacy rows: EUR, total_value_eur).
+    currency = portfolio_currency(portfolio)
+    total_value: float = float(portfolio_total(portfolio) or 0.0)
+    meta_eur: float | None = (
+        total_value if currency == "EUR"
+        else (float(portfolio.total_value_eur) if isinstance(portfolio.total_value_eur, (int, float)) else None)
+    )
 
     # E7: empty holdings
     if not holdings:
-        empty_payoff = _build_payoff(total_value_eur, 0.0, 50)
+        empty_payoff = _build_payoff(total_value, 0.0, 50)
         return PortfolioAnalyticsResponse(
             mode="real",
             portfolio_meta=PortfolioMetaSchema(
                 name=portfolio.name or "My Portfolio",
-                total_value_eur=total_value_eur,
+                total_value_eur=meta_eur,
                 updated_at=str(portfolio.updated_at),
+                total_value=total_value,
+                currency=currency,
             ),
             market={},
             positions=[],
@@ -609,7 +661,7 @@ def get_portfolio_analytics(
             net_delta={},
             scenario_levels={},
             payoff=empty_payoff,
-            stress=_build_stress(total_value_eur, 0.0, 50),
+            stress=_build_stress(total_value, 0.0, 50),
             hedge_quality=HedgeQualitySchema(positions=[]),
             closed_positions=[],
             realized_pnl=0.0,
@@ -648,13 +700,14 @@ def get_portfolio_analytics(
     for h in holdings:
         inst = h.instrument_id.upper()
         alloc = float(h.allocation_pct)
-        pos_eur = round(alloc / 100.0 * total_value_eur, 2)
+        pos_eur = round(alloc / 100.0 * total_value, 2)
         ltp = spot_map.get(inst, 0.0)
         meta = _INSTRUMENT_META.get(inst, {})
         chg_pct = 0.0
         mkt = market.get(inst)
         if mkt and mkt.chgFromPrev is not None:
             chg_pct = mkt.chgFromPrev
+        p1s, p2s, p3s = _monthly_exceedance_probs(inst, by_inst)
         positions.append(
             PositionItemSchema(
                 und=inst,
@@ -672,6 +725,9 @@ def get_portfolio_analytics(
                 currency=meta.get("currency", _DEFAULT_CURRENCY),
                 ann_vol_pct=vol_map.get(inst, _FALLBACK_VOL_PCT),
                 region=meta.get("region", _DEFAULT_REGION),
+                prob_exceed_1s=p1s,
+                prob_exceed_2s=p2s,
+                prob_exceed_3s=p3s,
             )
         )
 
@@ -680,7 +736,7 @@ def get_portfolio_analytics(
     for h in holdings:
         inst = h.instrument_id.upper()
         alloc = float(h.allocation_pct)
-        pos_eur = round(alloc / 100.0 * total_value_eur, 2)
+        pos_eur = round(alloc / 100.0 * total_value, 2)
         ann_vol = vol_map.get(inst, _FALLBACK_VOL_PCT)
         ltp = spot_map.get(inst, 0.0)
         hedged = inst in hedged_ids
@@ -715,16 +771,16 @@ def get_portfolio_analytics(
     )
 
     # ── Scenario levels ───────────────────────────────────────────────────────
-    scenario_levels = _build_scenarios(holdings, vol_map, spot_map, total_value_eur)
+    scenario_levels = _build_scenarios(holdings, vol_map, spot_map, total_value)
 
     # ── Payoff + stress ───────────────────────────────────────────────────────
     hedged_alloc_eur = sum(
-        float(h.allocation_pct) / 100.0 * total_value_eur
+        float(h.allocation_pct) / 100.0 * total_value
         for h in holdings
         if h.instrument_id.upper() in hedged_ids
     )
-    payoff = _build_payoff(total_value_eur, hedged_alloc_eur, coverage_pct)
-    stress = _build_stress(total_value_eur, hedged_alloc_eur, coverage_pct)
+    payoff = _build_payoff(total_value, hedged_alloc_eur, coverage_pct)
+    stress = _build_stress(total_value, hedged_alloc_eur, coverage_pct)
 
     # ── Hedge Quality ─────────────────────────────────────────────────────────
     hq_positions: list[HedgeQualityPositionSchema] = []
@@ -770,15 +826,18 @@ def get_portfolio_analytics(
         user=current_user.id,
         holdings=len(holdings),
         hedged=len(hedged_ids),
-        total_eur=total_value_eur,
+        total_value=total_value,
+        currency=currency,
     )
 
     return PortfolioAnalyticsResponse(
         mode="real",
         portfolio_meta=PortfolioMetaSchema(
             name=portfolio.name or "My Portfolio",
-            total_value_eur=total_value_eur,
+            total_value_eur=meta_eur,
             updated_at=str(portfolio.updated_at),
+            total_value=total_value,
+            currency=currency,
         ),
         market=market,
         positions=positions,

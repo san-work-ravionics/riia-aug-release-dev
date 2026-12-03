@@ -173,6 +173,13 @@ input[type="date"]:focus{border-color:var(--game);}
 .pnl-cell.neg{color:var(--danger);}
 .gate-cell{display:flex;flex-direction:column;gap:2px;align-items:center;}
 .gate-rule{font-family:var(--fm);font-size:11px;color:var(--t3);white-space:normal;text-align:center;max-width:120px;}
+/* ── Journal column colours ── */
+[data-day="3"]{background:#FAFAE4 !important;}
+[data-day="4"]{background:#E4F0FA !important;}
+[data-day="5"]{background:#FAFAE4 !important;}
+[data-day="6"]{background:#E4F0FA !important;}
+[data-day="7"]{background:#FAFAE4 !important;}
+[data-day="8"]{background:#E4F0FA !important;}
 .comp-insight{font-size:12px;color:var(--t3);font-style:italic;white-space:normal;text-align:center;max-width:130px;}
 #game-table tbody td.comp-insight{white-space:normal;min-width:130px;max-width:180px;line-height:1.4;padding:8px 14px;}
 .status-badge{display:inline-flex;align-items:center;font-family:var(--fm);font-size:9px;font-weight:500;padding:2px 7px;border-radius:3px;border:1px solid;text-transform:uppercase;letter-spacing:.04em;}
@@ -188,7 +195,7 @@ input[type="date"]:focus{border-color:var(--game);}
       <svg width="15" height="15" viewBox="0 0 16 16"><path d="M8 1L1 5v6l7 4 7-4V5L8 1zm0 1.8L13.5 6 8 9.2 2.5 6 8 2.8zM2 7.1l5.5 3.2v3.9L2 11V7.1zm7.5 7.1v-3.9L15 7.1V11l-5.5 3.2z"/></svg>
     </div>
     <span class="logo-name">RIIA</span>
-    <span class="logo-sub">v1.0.0</span>
+    <span class="logo-sub app-ver">v…</span>
   </a>
   <div class="t-sep"></div>
   <span class="t-crumb">Trial Invest Game</span>
@@ -208,7 +215,7 @@ input[type="date"]:focus{border-color:var(--game);}
 <main class="game-main">
 
   <div class="top-row-grid">
-    <section id="row-controls" class="game-row">
+    <section id="row-controls" class="game-row" style="background:#FAEFE0">
       <div class="row-hdr">
         <h2>Configure Your Game</h2>
         <span class="row-badge">Setup</span>
@@ -239,7 +246,7 @@ input[type="date"]:focus{border-color:var(--game);}
         <span class="range-label">Selected</span>
         <span id="selected-instrument">—</span> &mdash;
         <span id="selected-range-text">—</span> &nbsp;·&nbsp;
-        <span id="selected-days-count">7 trading days</span>
+        <span id="selected-days-count">6 trading days</span>
       </div>
       <div id="day-action-bar" class="day-action-bar" style="display:none">
         <div class="dbar-day">
@@ -262,7 +269,7 @@ input[type="date"]:focus{border-color:var(--game);}
       </div>
     </section>
 
-    <section id="row-performance" class="game-row" style="display:none">
+    <section id="row-performance" class="game-row" style="display:none;background:#E3EBFA">
       <table class="pnl-table">
         <thead>
           <tr>
@@ -296,13 +303,13 @@ input[type="date"]:focus{border-color:var(--game);}
       </table>
       <div class="progress-wrap">
         <div class="progress-bar"><div id="progress-fill" style="width:0%"></div></div>
-        <span id="progress-label-text">Day 0 of 7</span>
+        <span id="progress-label-text">Day 0 of 6</span>
       </div>
     </section>
   </div>
 
   <!-- Investing Journal — days = columns (3–10 active, 1–2 warmup) -->
-  <section id="row-game-table" class="card">
+  <section id="row-game-table" class="card" style="background:#FFFFFF">
     <div class="card-hdr">
       <span class="card-title">Investing Journal</span>
       <span class="card-sub" id="journal-sub">—</span>
@@ -319,7 +326,6 @@ input[type="date"]:focus{border-color:var(--game);}
             <th id="game-row-6"  class="day-col" data-day="6"  style="display:none">6</th>
             <th id="game-row-7"  class="day-col" data-day="7"  style="display:none">7</th>
             <th id="game-row-8"  class="day-col" data-day="8"  style="display:none">8</th>
-            <th id="game-row-9"  class="day-col" data-day="9"  style="display:none">9</th>
           </tr>
         </thead>
         <tbody>
@@ -332,7 +338,6 @@ input[type="date"]:focus{border-color:var(--game);}
             <td id="row6-price"  class="day-data" data-day="6"  style="display:none">—</td>
             <td id="row7-price"  class="day-data" data-day="7"  style="display:none">—</td>
             <td id="row8-price"  class="day-data" data-day="8"  style="display:none">—</td>
-            <td id="row9-price"  class="day-data" data-day="9"  style="display:none">—</td>
           </tr>
           <!-- Action -->
           <tr>
@@ -343,7 +348,6 @@ input[type="date"]:focus{border-color:var(--game);}
             <td id="action-label-6"  class="day-data" data-day="6"  style="display:none">—</td>
             <td id="action-label-7"  class="day-data" data-day="7"  style="display:none">—</td>
             <td id="action-label-8"  class="day-data" data-day="8"  style="display:none">—</td>
-            <td id="action-label-9"  class="day-data" data-day="9"  style="display:none">—</td>
           </tr>
           <!-- AI Action -->
           <tr>
@@ -354,7 +358,6 @@ input[type="date"]:focus{border-color:var(--game);}
             <td id="ai-cell-6"  class="day-data ai-cell" data-day="6"  style="display:none">—</td>
             <td id="ai-cell-7"  class="day-data ai-cell" data-day="7"  style="display:none">—</td>
             <td id="ai-cell-8"  class="day-data ai-cell" data-day="8"  style="display:none">—</td>
-            <td id="ai-cell-9"  class="day-data ai-cell" data-day="9"  style="display:none">—</td>
           </tr>
           <!-- Gate -->
           <tr>
@@ -365,7 +368,6 @@ input[type="date"]:focus{border-color:var(--game);}
             <td class="day-data" data-day="6"  style="display:none"><div class="gate-cell"><span id="comp-status-6">—</span><span id="comp-rule-6"   class="gate-rule">—</span></div></td>
             <td class="day-data" data-day="7"  style="display:none"><div class="gate-cell"><span id="comp-status-7">—</span><span id="comp-rule-7"   class="gate-rule">—</span></div></td>
             <td class="day-data" data-day="8"  style="display:none"><div class="gate-cell"><span id="comp-status-8">—</span><span id="comp-rule-8"   class="gate-rule">—</span></div></td>
-            <td class="day-data" data-day="9"  style="display:none"><div class="gate-cell"><span id="comp-status-9">—</span><span id="comp-rule-9"   class="gate-rule">—</span></div></td>
           </tr>
           <!-- AI Insight -->
           <tr>
@@ -376,7 +378,6 @@ input[type="date"]:focus{border-color:var(--game);}
             <td id="comp-insight-6"  class="day-data comp-insight" data-day="6"  style="display:none">—</td>
             <td id="comp-insight-7"  class="day-data comp-insight" data-day="7"  style="display:none">—</td>
             <td id="comp-insight-8"  class="day-data comp-insight" data-day="8"  style="display:none">—</td>
-            <td id="comp-insight-9"  class="day-data comp-insight" data-day="9"  style="display:none">—</td>
           </tr>
         </tbody>
       </table>
@@ -387,5 +388,6 @@ input[type="date"]:focus{border-color:var(--game);}
 </main>
 
 <script type="module" src="js/invest-game/main.js"></script>
+<script>fetch('/health').then(r=>r.json()).then(d=>{document.querySelectorAll('.app-ver').forEach(e=>e.textContent='v'+d.version)}).catch(()=>{})</script>
 </body>
 </html>

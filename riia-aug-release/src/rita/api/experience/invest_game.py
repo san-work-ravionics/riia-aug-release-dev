@@ -11,8 +11,26 @@ from typing import List, Literal, TypedDict
 
 import pandas as pd
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from rita.auth import get_current_user, get_optional_user
+from rita.database import get_db
+from rita.models.user import UserModel
+from rita.schemas.retirement_plan import (
+    RetirementPlanHistoryDetail,
+    RetirementPlanHistoryOut,
+    RetirementPlanInputs,
+    RetirementPlanOut,
+    RetirementPlanResult,
+    RetirementPlanWithResult,
+)
+from rita.services.retirement_plan_service import (
+    PlanValidationError,
+    RetirementPlanService,
+    calculate,
+)
 
 log = structlog.get_logger()
 router = APIRouter(prefix="/api/experience/invest-game", tags=["invest-game"])
@@ -126,14 +144,16 @@ def _load_game_data(instrument: str, start_date: str, end_date: str) -> pd.DataF
     df = pd.read_csv(_CSV_PATHS[instrument])
     df.columns = [c.lower() for c in df.columns]
     df["date"] = pd.to_datetime(df["date"], utc=True).dt.tz_localize(None)
+    df = df.dropna(subset=["close"])
+    max_date = df["date"].max().strftime("%Y-%m-%d")
     df = df[
         (df["date"] >= pd.to_datetime(start_date))
         & (df["date"] <= pd.to_datetime(end_date))
     ].reset_index(drop=True)
-    if len(df) < 9:
+    if len(df) < 8:
         raise HTTPException(
             status_code=422,
-            detail="Fewer than 9 trading days in selected range.",
+            detail=f"Fewer than 8 trading days in selected range. Data available up to {max_date}.",
         )
     return df[["date", "close"]].copy()
 
@@ -299,7 +319,7 @@ def _write_run_log(game_id: str, session: dict) -> None:
         )
         overall_status = "pass_with_warnings" if any_flagged else "pass"
 
-        days_complete = len(day_log) == 7
+        days_complete = len(day_log) == 6
         _grounding = {
             "session_valid": True,
             "agent_chain_ran": True,
@@ -362,12 +382,76 @@ def _write_run_log(game_id: str, session: dict) -> None:
 # ── Endpoints ──────────────────────────────────────────────────────────────────
 
 
+# F43 "What I Need" — read-only (ADR-001 Experience tier). Saving lives in the
+# workflow tier: PUT /api/v1/workflow/invest-game/retirement-plan.
+@router.post("/retirement-plan/calculate", response_model=RetirementPlanResult)
+def calculate_retirement_plan(body: RetirementPlanInputs) -> RetirementPlanResult:
+    """Pure calculation of the plan (no DB, no auth). 422 detail = the mock's message."""
+    try:
+        return calculate(body)
+    except PlanValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/retirement-plan", response_model=RetirementPlanOut)
+def load_retirement_plan(
+    location: str | None = Query(None, description="Preset key (europe, india, us); default = saved plan's"),
+    user: UserModel | None = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+) -> RetirementPlanOut:
+    """The signed-in user's saved plan, else the location preset defaults (never 401).
+
+    With ``location``: the saved plan only if it is for that location, else that preset.
+    """
+    try:
+        return RetirementPlanService(db).load(user.id if user is not None else None, location)
+    except PlanValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+# Declared before GET /{game_id}/result, which would otherwise match /retirement-plan/result.
+@router.get("/retirement-plan/result", response_model=RetirementPlanWithResult)
+def retirement_plan_result(
+    user: UserModel | None = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+) -> RetirementPlanWithResult:
+    """The signed-in user's saved plan (else preset defaults) with its result, calculated now.
+
+    The single read for other screens that need the user's "What I Need" numbers.
+    """
+    return RetirementPlanService(db).load_with_result(user.id if user is not None else None)
+
+
+@router.get("/retirement-plan/history", response_model=RetirementPlanHistoryOut)
+def retirement_plan_history(
+    limit: int = Query(50, ge=1, le=500),
+    user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RetirementPlanHistoryOut:
+    """The signed-in user's saved plans, newest first, with the key figures at save time."""
+    return RetirementPlanService(db).history(user.id, limit=limit)
+
+
+@router.get("/retirement-plan/history/{history_id}", response_model=RetirementPlanHistoryDetail)
+def retirement_plan_history_entry(
+    history_id: str,
+    user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RetirementPlanHistoryDetail:
+    """One saved plan of the signed-in user, with its result recalculated from its inputs."""
+    entry = RetirementPlanService(db).history_entry(user.id, history_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    return entry
+
+
+
 @router.post("/select-days", response_model=SelectDaysResponse)
 async def select_days(req: SelectDaysRequest) -> SelectDaysResponse:
     df = _load_game_data(req.instrument, req.start_date, req.end_date)
 
-    start_idx = random.randint(0, len(df) - 9)
-    block = df.iloc[start_idx : start_idx + 9].reset_index(drop=True)
+    start_idx = random.randint(0, len(df) - 8)
+    block = df.iloc[start_idx : start_idx + 8].reset_index(drop=True)
 
     warmup_rows = block.iloc[:2]
     game_rows = block.iloc[2:]
@@ -414,9 +498,9 @@ async def run_day(req: RunDayRequest) -> RunDayResponse:
     if req.game_id not in SESSION_DATA:
         raise HTTPException(status_code=404, detail="Game session not found.")
 
-    if req.day_index < 0 or req.day_index > 6:
+    if req.day_index < 0 or req.day_index > 5:
         raise HTTPException(
-            status_code=400, detail="day_index must be between 0 and 6."
+            status_code=400, detail="day_index must be between 0 and 5."
         )
 
     session = SESSION_DATA[req.game_id]

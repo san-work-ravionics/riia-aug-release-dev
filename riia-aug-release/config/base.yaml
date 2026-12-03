@@ -1,6 +1,5 @@
 app:
   name: "rita"
-  version: "1.0.0"
 
 server:
   host: "0.0.0.0"
@@ -16,12 +15,274 @@ model:
 
 chat:
   # Local path to the sentence-transformers/all-MiniLM-L6-v2 snapshot.
-  # Override with RITA_CHAT__EMBED_MODEL_PATH env var if the snapshot moves.
-  embed_model_path: "C:\\Users\\Sandeep\\.cache\\huggingface\\hub\\models--sentence-transformers--all-MiniLM-L6-v2\\snapshots\\c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+  # Override with RITA_CHAT_EMBED_MODEL_PATH env var for your platform.
+  embed_model_path: ""
 
-# Financial constants — config-driven, never hardcoded in application code
+# Financial constants — config-driven, never hardcoded in application code.
+# Per-instrument training/data configs live in config/instruments/<name>.yaml.
 instruments:
   nifty:
     lot_size: 75        # changed from 50 in 2024
   banknifty:
     lot_size: 30
+
+# Local external integrations (IntegrationsSettings). F46 Phase 1: direct Kite Connect REST client.
+# Credentials are NEVER in YAML/Settings: KITE_API_KEY / KITE_API_SECRET / KITE_REDIRECT_URL come
+# from the environment first, then from the git-ignored key file named here (project-root relative).
+integrations:
+  kite_api_base_url: "https://api.kite.trade"
+  kite_login_url: "https://kite.zerodha.com/connect/login"
+  kite_credentials_file: "zerodha-api-key.env"        # git-ignored; never committed or logged
+  kite_session_file: "zerodha-access-token.json"      # git-ignored; written only by KiteSessionFileRepo
+  kite_timeout_seconds: 5.0
+  kite_instruments_timeout_seconds: 20.0
+  kite_login_state_ttl_seconds: 300                   # login nonce lifetime
+  kite_session_expiry_hour_ist: 6                     # Kite access tokens expire ~06:00 IST daily
+  kite_post_login_redirect: "/dashboard/fno.html"     # relative only (validated)
+  kite_callback_path: "/api/v1/kite/callback"         # must match the redirect URL registered on Kite
+  kite_gateway_url: "http://localhost:8002"            # F52: kite_gateway standalone service base URL
+  kite_gateway_timeout_seconds: 10.0                  # F52: gateway HTTP call timeout
+  kite_index_quote_symbols:                           # F46 P2: Manoeuvre live spot; keys = supported underlyings
+    NIFTY: "NSE:NIFTY 50"
+    BANKNIFTY: "NSE:NIFTY BANK"
+
+# F42 FnO Trade Analysis — scope + Console import limits (keys must match TradeAnalysisSettings).
+trade_analysis:
+  underlyings: ["NIFTY", "BANKNIFTY"]
+  expiry_months: [4, 5, 6, 7, 8, 9, 10, 11]
+  expiry_year: 2026            # month filter applies to this year only
+  date_from: 2026-07-01        # read/analysis window start; import keeps everything
+  import_max_file_bytes: 10485760
+  import_max_files: 10
+  import_max_total_bytes: 26214400
+  import_allowed_extensions: [".csv", ".xlsx"]
+  import_max_rows: 200000
+  import_max_uncompressed_bytes: 104857600
+  import_max_zip_ratio: 100
+  symbol_aliases: {}
+  # F42 Phase 3 analytics thresholds
+  analytics_recon_tolerance_inr: 1.0
+  expiry_settlement: spot_intrinsic   # spot_intrinsic | off  (expiry-held lots closed at spot intrinsic = ESTIMATE)
+  turn_threshold_pct: 1.0
+  adverse_spot_pct: 0.5
+  burst_window_minutes: 30
+  burst_min_fills: 3
+  reentry_window_minutes: 30
+  low_cash_threshold_inr: 50000.0
+  debit_streak_min_days: 3
+  loser_mark_max_stale_days: 5
+  stop_loss_multiples: [1.0, 1.5, 2.0]
+  suggestion_percentile: 75
+  suggestion_min_closed_trades: 10
+  cooling_off_min_minutes: 15
+  cooling_off_max_minutes: 120
+  analytics_min_timestamp_coverage: 0.8
+  analytics_max_rows: 200
+  observation_high_churn_pct: 50.0
+  # F42 P6 build-up chain story (per-fill steps for the worst N chains, at most M steps each)
+  chain_story_top_n: 3     # 1..5
+  chain_steps_max: 40      # 5..100
+  holding_bucket_edges_minutes: [5, 30, 120]   # same-day holding buckets (minutes)
+  spot_stale_days: 5
+  spot_pad_days: 7
+  ledger_sign_tolerance_frac: 0.001
+  ledger_sign_min_tolerance_inr: 1.0
+  ledger_sign_match_cutoff: 0.6
+  stop_multiple_step: 0.25
+  # F42 P4 Spot-vs-P&L view
+  spot_flat_band_pct: 0.25
+  spot_rel_min_days: 20
+  spot_rel_min_closing_days: 10
+  spot_rel_min_bucket_days: 5
+  spot_rel_min_bias_days: 10
+  spot_rel_ci_z: 1.96
+  sheet_snapshot_stale_days: 5
+  expiry_proximity_days: 2
+  spot_series_max_points: 400
+  spot_obs_max: 6
+  spot_obs_concentration_pct: 60.0
+  # F42 P5 bundled sample data (files under data.input_dir/<sample_dir>, shipped by the deploy rsync)
+  sample_enabled: true
+  sample_dir: sample/fno
+  sample_file_prefix: SAMPLE_
+
+# F43 "What I Need" retirement plan — location presets. `defaults` is the camelCase
+# RetirementPlanInputs shape (rates as fractions) served by GET
+# /api/experience/invest-game/retirement-plan when the user has no saved plan.
+# Europe defaults = mock rev 39 form defaults (golden fixture `defaults` input).
+retirement_plan:
+  default_location: europe
+  locations:
+    europe:
+      currency: EUR
+      defaults:
+        need: 2000
+        infl: 0.025
+        now: 35
+        ret: 55
+        end: 85
+        tax: 0.3
+        partial: 0.5
+        exit: 70
+        hValue: 400000
+        hAppr: 0.03
+        hSell: 60
+        hTax: 0.3
+        h2Price: 250000
+        h2Mode: new
+        sv:
+          - {age: 50, amt: 100000}
+          - {age: 55, amt: 100000}
+          - {age: 60, amt: 100000}
+        bx:
+          - {age: 55, amt: 500000}
+          - {age: 60, amt: 100000}
+          - {age: 65, amt: 0}
+        idxMonthly: 1000
+        idxRate: 0.07
+        eqMonthly: 700
+        eqRate: 0.10
+        comMonthly: 150
+        comRate: 0.04
+        altMonthly: 150
+        altRate: 0.05
+    # India: INR; ~6% inflation, 12.5% LTCG (equity and property), Nifty ~12% / equity 14% /
+    # gold 8% / debt-alternates 7%, property appreciation 6%. House 1 Cr, new house 60 L.
+    india:
+      currency: INR
+      defaults:
+        need: 75000
+        infl: 0.06
+        now: 35
+        ret: 55
+        end: 85
+        tax: 0.125
+        partial: 0.5
+        exit: 70
+        hValue: 10000000
+        hAppr: 0.06
+        hSell: 60
+        hTax: 0.125
+        h2Price: 6000000
+        h2Mode: new
+        sv:
+          - {age: 50, amt: 1000000}
+          - {age: 55, amt: 1000000}
+          - {age: 60, amt: 1000000}
+        bx:
+          - {age: 55, amt: 4000000}
+          - {age: 60, amt: 1000000}
+          - {age: 65, amt: 0}
+        idxMonthly: 25000
+        idxRate: 0.12
+        eqMonthly: 15000
+        eqRate: 0.14
+        comMonthly: 5000
+        comRate: 0.08
+        altMonthly: 5000
+        altRate: 0.07
+    # US: USD; 3% inflation, 15% long-term capital gains, S&P 500 ~7% (as Europe), property 4%.
+    us:
+      currency: USD
+      defaults:
+        need: 4000
+        infl: 0.03
+        now: 35
+        ret: 55
+        end: 85
+        tax: 0.15
+        partial: 0.5
+        exit: 70
+        hValue: 450000
+        hAppr: 0.04
+        hSell: 60
+        hTax: 0.15
+        h2Price: 300000
+        h2Mode: new
+        sv:
+          - {age: 50, amt: 100000}
+          - {age: 55, amt: 100000}
+          - {age: 60, amt: 100000}
+        bx:
+          - {age: 55, amt: 200000}
+          - {age: 60, amt: 50000}
+          - {age: 65, amt: 0}
+        idxMonthly: 1500
+        idxRate: 0.07
+        eqMonthly: 700
+        eqRate: 0.10
+        comMonthly: 150
+        comRate: 0.04
+        altMonthly: 150
+        altRate: 0.05
+
+# F44 P3 goal-driven selection (model-based). Each lineage is a set of per-instrument DDQN v2
+# policies with a recorded train/val/backtest split. The split is AST-parsed from `source` when
+# that script is present (dev); the dates below are the same values for images without scripts/
+# (a unit test pins them to the script). The first lineage in the list is the active one.
+goal_selection:
+  warm_on_startup: true            # background model-run warm-up thread after start-up
+  max_reselections_per_year: 2     # agreed SL guard (REQUIREMENTS Agreed "Stop loss")
+  model_lineages:
+    - name: f34p25
+      engine: ddqn_v2
+      pattern: "rita_ddqn_v2_{inst}_f34p25.zip"
+      source: scripts/train_f34_instrument.py
+      train_end: 2022-12-31
+      val_start: 2023-01-01
+      val_end: 2024-12-31
+      backtest_start: 2025-01-01
+    - name: jiofin_v1
+      engine: ddqn_v2
+      pattern: "rita_ddqn_v2_{inst}_jiofin_v1.zip"
+      source: scripts/train_instrument_lineage.py
+      train_end: 2025-07-31
+      val_start: 2025-08-01
+      val_end: 2026-03-31
+      backtest_start: 2026-04-01
+    - name: zeel_v1
+      engine: ddqn_v2
+      pattern: "rita_ddqn_v2_{inst}_zeel_v1.zip"
+      source: scripts/train_instrument_lineage.py
+      train_end: 2024-07-31
+      val_start: 2024-08-01
+      val_end: 2025-09-30
+      backtest_start: 2025-10-01
+    - name: ather_v1
+      engine: ddqn_v2
+      pattern: "rita_ddqn_v2_{inst}_ather_v1.zip"
+      source: scripts/train_instrument_lineage.py
+      train_end: 2026-01-31
+      val_start: 2026-02-01
+      val_end: 2026-06-30
+      backtest_start: 2026-07-01
+    # Models the DS pipeline builds (/api/v1/pipeline, ml_dispatch): rita_ddqn_v2_<inst>_<run id>.zip, trained
+    # on trading_env_v2.temporal_split (70 / 15 / 15 by rows).  Jarvis consumes them as they are built: the
+    # windows are reproduced per model from its training date (training_history.csv, else the file time).
+    # An exact-name lineage above wins when its file exists.
+    - name: pipeline_v2
+      engine: ddqn_v2
+      pattern: "rita_ddqn_v2_{inst}_*.zip"
+      split_rule: fractions
+      train_frac: 0.70
+      val_frac: 0.15
+      margin_bars: 5
+
+# F44 P4 Jarvis module (JarvisSettings). Classifier + UX settings only — no dates, no levels.
+# intent_threshold = the existing chat classifier's cosine-confidence threshold
+# (classifier.CONFIDENCE_THRESHOLD), reused for the journey seed index (a classifier setting).
+# ASTA (rev 1 B5): the out-of-sample window is derived at runtime from the training dataset with
+# temporal_split and must reproduce the training record (Sharpe / MDD / return to 3 dp, trades
+# exact); otherwise ASTA shows signals only (status no_recorded_window).
+jarvis:
+  intent_threshold: 0.42
+  session_idle_minutes: 30         # UX: reuse an open chat session within this idle time
+  max_message_chars: 500           # UX: longest chat message accepted (422 above)
+  history_messages: 50             # UX: messages returned with the page state
+  asta:
+    enabled: true
+    warm_on_startup: true          # warmed in the goal-selection warm thread, after P3
+    model_pattern: "rita_ddqn_asta_{inst}_*.zip"
+    dataset: "asta_labeled_dataset.csv"
+    instruments_from: "models present"
+    display_months: 12             # UX: signals-only window when the window is not verified
